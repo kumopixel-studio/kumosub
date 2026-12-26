@@ -74,6 +74,9 @@
   const NATIVE_HIDE_CSS = `
     .player-timedtext,
     [data-uia="player-timedtext"],
+    .player-timedtext-text-container,
+    .player-timedtext svg,
+    .player-timedtext img,
     .ytp-caption-window-container,
     .atvwebplayersdk-captions-overlay,
     .atvwebplayersdk-captions-text,
@@ -105,8 +108,20 @@
     inFlight: new Set(),
     activeRequests: 0,
     maxConcurrentRequests: 2,
-    captureMode: "idle", // "network" | "texttrack" | "import" | "dom" | "idle"
+    captureMode: "idle", // "netflix_manifest" | "network" | "texttrack" | "import" | "dom" | "idle"
     lastTrackBaseUrl: "",
+    isNetflix: /(^|\.)netflix\.com$/i.test(String(location.hostname || "")),
+    netflixWatchId: Parsers.extractNetflixWatchId(location.pathname),
+    netflixManifests: new Map(),
+    netflixPlayerState: null,
+    activeTrackId: "",
+    pendingTrackId: "",
+    activeTrackLang: "",
+    netflixFetchSeq: 0,
+    controlsHeightPx: 0,
+    controlsObserver: null,
+    controlsThrottleTimer: null,
+    rafId: null,
     retryAfterTs: 0,
     lastError: "",
     lastUrl: location.href,
@@ -192,10 +207,79 @@
     if (event.source !== window) return;
     if (isPreview()) return;
     const data = event.data;
-    if (!data || data.source !== "KUMOSUB_SUBTITLE_HOOK") return;
+    if (!data || !data.source) return;
+    if (data.source === "KUMOSUB_NETFLIX_MANIFEST" && data.manifest) {
+      const parsed = Parsers.extractNetflixManifestTracks(data.manifest);
+      if (parsed && parsed.tracks.length > 0) {
+        if (parsed.movieId) state.netflixManifests.set(parsed.movieId, parsed);
+        state.netflixManifests.set("latest", parsed);
+        syncNetflixManifestTrack();
+      }
+      return;
+    }
+    if (data.source === "KUMOSUB_NETFLIX_PLAYER_STATE") {
+      state.netflixPlayerState = {
+        movieId: data.movieId || "",
+        audioTrack: data.audioTrack || null,
+        timedTextTrack: data.timedTextTrack || null,
+      };
+      syncNetflixManifestTrack();
+      return;
+    }
+    if (data.source !== "KUMOSUB_SUBTITLE_HOOK") return;
     if (typeof data.body !== "string") return;
     ingestSubtitlePayload(data.body, data.url || "", "network");
   });
+
+  function syncNetflixManifestTrack() {
+    if (!state.isNetflix || isPreview() || state.captureMode === "import") return;
+    const watchId = Parsers.extractNetflixWatchId(location.pathname) || state.netflixWatchId;
+    let manifest = (watchId && state.netflixManifests.get(watchId)) || null;
+    if (!manifest) {
+      const latest = state.netflixManifests.get("latest");
+      if (latest && (!watchId || !latest.movieId || latest.movieId === watchId)) {
+        manifest = latest;
+      }
+    }
+    if (!manifest || !manifest.tracks.length) return;
+
+    const selected = Parsers.selectBestNetflixTrack(
+      manifest.tracks,
+      {
+        ...(state.netflixPlayerState || {}),
+        originalAudioLang: manifest.originalAudioLang,
+      },
+      state.settings
+    );
+    if (!selected) return;
+
+    const sameTrack = selected.trackId && selected.trackId === state.activeTrackId && state.timeline.size > 0;
+    const samePending = selected.trackId && selected.trackId === state.pendingTrackId;
+    if (sameTrack || samePending) return;
+
+    const reqSeq = ++state.netflixFetchSeq;
+    state.pendingTrackId = selected.trackId || selected.language;
+    sendRuntime({ type: "FETCH_SUBTITLE_URL", urls: selected.urls }).then((resp) => {
+      if (reqSeq !== state.netflixFetchSeq) return;
+      state.pendingTrackId = "";
+      if (!resp || !resp.ok || !resp.body) return;
+      const cues = Parsers.parseSubtitlePayload(resp.body, resp.url || "");
+      if (!cues.length) return;
+
+      resetTimeline("netflix_manifest");
+      state.activeTrackId = selected.trackId || selected.language;
+      state.activeTrackLang = selected.language || "";
+      state.timeline.addCues(cues);
+      updateNativeCaptionHiding();
+      state.firstToastShown = true;
+      showToast(
+        `已加载奈飞字幕 (${state.activeTrackLang || "auto"}) ${state.timeline.size} 条 · 0延迟同步`
+      );
+      kickScheduler();
+      renderOverlay();
+      ensureRafLoop();
+    });
+  }
 
   function normalizeTrackBaseUrl(url) {
     const raw = String(url || "").trim();
@@ -222,17 +306,27 @@
     if (sourceMode !== "import" && state.captureMode === "import") {
       return 0;
     }
+    if (sourceMode === "network" && state.captureMode === "netflix_manifest" && state.timeline.size > 0) {
+      return 0;
+    }
     const cues = Parsers.parseSubtitlePayload(body, url);
     if (!cues.length) return 0;
 
+    const span = cues[cues.length - 1].end - cues[0].start;
+    if (sourceMode === "network" && state.timeline.size >= 30 && cues.length < 15 && span > 300) {
+      return 0;
+    }
+
     if (sourceMode === "import") {
       resetTimeline("import");
+      state.activeTrackId = "";
+      state.pendingTrackId = "";
+      state.activeTrackLang = "";
     } else if (sourceMode === "network" && state.captureMode === "texttrack") {
       resetTimeline("network");
       state.lastTrackBaseUrl = normalizeTrackBaseUrl(url);
     } else if (sourceMode === "network" && state.captureMode === "network") {
       const baseUrl = normalizeTrackBaseUrl(url);
-      const span = cues[cues.length - 1].end - cues[0].start;
       if (
         baseUrl &&
         state.lastTrackBaseUrl &&
@@ -267,6 +361,7 @@
       }
       kickScheduler();
       renderOverlay();
+      ensureRafLoop();
     }
     return added;
   }
@@ -336,10 +431,45 @@
     });
     video.addEventListener("play", () => {
       if (video === state.activeVideo) {
+        refreshControlsHeight();
         kickScheduler();
+        ensureRafLoop();
+      }
+    });
+    video.addEventListener("pause", () => {
+      if (video === state.activeVideo) {
+        stopRafLoop();
+        refreshControlsHeight();
+        renderOverlay();
+      }
+    });
+    video.addEventListener("ended", () => {
+      if (video === state.activeVideo) {
+        stopRafLoop();
       }
     });
     attachTextTracks(video);
+  }
+
+  function ensureRafLoop() {
+    if (state.rafId != null) return;
+    const video = state.activeVideo;
+    if (!video || video.paused || !state.settings.enabled || state.timeline.size === 0) return;
+    const tick = () => {
+      state.rafId = null;
+      const v = state.activeVideo;
+      if (!v || v.paused || !state.settings.enabled || state.timeline.size === 0) return;
+      renderOverlay();
+      state.rafId = requestAnimationFrame(tick);
+    };
+    state.rafId = requestAnimationFrame(tick);
+  }
+
+  function stopRafLoop() {
+    if (state.rafId != null) {
+      cancelAnimationFrame(state.rafId);
+      state.rafId = null;
+    }
   }
 
   function attachTextTracks(video) {
@@ -364,7 +494,13 @@
 
   function readCuesFromTrack(track) {
     if (isPreview()) return;
-    if (state.captureMode === "import" || state.captureMode === "network") return;
+    if (
+      state.captureMode === "import" ||
+      state.captureMode === "network" ||
+      state.captureMode === "netflix_manifest"
+    ) {
+      return;
+    }
     const list = track && track.cues;
     if (!list || list.length === 0) return;
     const extracted = [];
@@ -395,17 +531,29 @@
   }
 
   function refreshActiveVideo() {
-    if (location.href !== state.lastUrl) {
+    const nextWatchId = Parsers.extractNetflixWatchId(location.pathname);
+    if (location.href !== state.lastUrl || nextWatchId !== state.netflixWatchId) {
       state.lastUrl = location.href;
+      state.netflixWatchId = nextWatchId;
+      state.activeTrackId = "";
+      state.pendingTrackId = "";
+      state.activeTrackLang = "";
+      state.netflixPlayerState = null;
+      state.netflixFetchSeq++;
+      stopRafLoop();
       resetTimeline("idle");
       if (state.liveAudioActive) {
         state.liveAudioActive = false;
         clearLiveAudioText();
         sendRuntime({ type: "STOP_LIVE_AUDIO" });
       }
+      if (state.isNetflix && nextWatchId) {
+        syncNetflixManifestTrack();
+      }
     }
     if (isPreview()) {
       state.activeVideo = null;
+      stopRafLoop();
       positionOverlay();
       return;
     }
@@ -416,11 +564,87 @@
         observeActiveVideo(candidate);
       }
       bindVideo(candidate);
+      if (state.isNetflix) {
+        attachNetflixControlsObserver();
+        refreshControlsHeight();
+      }
       if (state.captureMode === "idle" || state.captureMode === "texttrack") {
         attachTextTracks(candidate);
       }
+      if (!candidate.paused && state.timeline.size > 0) {
+        ensureRafLoop();
+      }
     }
     positionOverlay();
+  }
+
+  function isNetflixMinimizedPostPlay(videoRect) {
+    if (!state.isNetflix || !videoRect) return false;
+    return (
+      window.innerWidth >= 700 &&
+      videoRect.width < window.innerWidth * 0.48 &&
+      videoRect.height < window.innerHeight * 0.48
+    );
+  }
+
+  function isElementChainVisible(el) {
+    let cur = el;
+    for (let i = 0; i < 4 && cur && cur.nodeType === 1; i++) {
+      const cs = window.getComputedStyle(cur);
+      if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) <= 0.05) {
+        return false;
+      }
+      cur = cur.parentElement;
+    }
+    return true;
+  }
+
+  function measureNetflixControlsHeight(videoRect) {
+    if (!state.isNetflix || !videoRect) return 0;
+    const node = document.querySelector(
+      '[data-uia="watch-video--bottom-controls-container"], .watch-video--bottom-controls-container, [data-uia="controls-standard"]'
+    );
+    if (!node || !isElementChainVisible(node)) return 0;
+    const cRect = node.getBoundingClientRect();
+    if (cRect.height <= 10 || cRect.width <= 100 || cRect.top >= videoRect.bottom) return 0;
+    return Math.max(
+      0,
+      Math.min(Math.round(videoRect.height * 0.35), Math.round(videoRect.bottom - cRect.top))
+    );
+  }
+
+  function refreshControlsHeight() {
+    if (!state.isNetflix || !state.activeVideo) {
+      state.controlsHeightPx = 0;
+      return;
+    }
+    const rect = state.activeVideo.getBoundingClientRect();
+    const nextH = measureNetflixControlsHeight(rect);
+    if (nextH !== state.controlsHeightPx) {
+      state.controlsHeightPx = nextH;
+      renderOverlay();
+    }
+  }
+
+  function attachNetflixControlsObserver() {
+    if (!state.isNetflix || state.controlsObserver || typeof MutationObserver !== "function") return;
+    const target = document.querySelector('[data-uia="player"]') || document.body;
+    if (!target) return;
+    state.controlsObserver = new MutationObserver(() => {
+      if (state.controlsThrottleTimer) return;
+      state.controlsThrottleTimer = setTimeout(() => {
+        state.controlsThrottleTimer = null;
+        refreshControlsHeight();
+      }, 80);
+    });
+    try {
+      state.controlsObserver.observe(target, {
+        attributes: true,
+        attributeFilter: ["class", "style"],
+        subtree: true,
+        childList: true,
+      });
+    } catch (_) {}
   }
 
   function observeActiveVideo(video) {
@@ -533,11 +757,16 @@
     if (!canStart) return;
 
     const currentTime = video ? Number(video.currentTime || 0) : 0;
+    const nearUntranslated = state.timeline.all().some((c) => {
+      if (c.end < currentTime - 1 || c.start > currentTime + 6) return false;
+      return !state.translated.has(c.id) && !state.inFlight.has(c.id);
+    });
+    const batchSize = nearUntranslated ? 4 : 12;
     const batch = state.timeline.pickNextBatch(
       currentTime,
       state.translated,
       state.inFlight,
-      12,
+      batchSize,
       6,
       LOOK_AHEAD_SECONDS
     );
@@ -679,6 +908,7 @@
         display: none;
         pointer-events: none;
         box-sizing: border-box;
+        transition: bottom 0.16s ease-out;
       }
       .ks-interactive.visible {
         display: block;
@@ -791,7 +1021,7 @@
       return;
     }
     const rect = video.getBoundingClientRect();
-    if (rect.width < 120 || rect.height < 80) {
+    if (rect.width < 120 || rect.height < 80 || isNetflixMinimizedPostPlay(rect)) {
       wrap.style.display = "none";
       return;
     }
@@ -956,6 +1186,7 @@
       presetKey,
       cfg.sourceOnTop,
       centerPct,
+      state.controlsHeightPx,
       Math.round(videoHeight / 4),
       metrics.zhFontSize,
       metrics.srcFontSize,
@@ -1065,14 +1296,17 @@
 
     interactive.classList.add("visible");
 
-    // Bottom-edge anti-clipping guard so wrapped lines never clip past the video bottom.
-    const bottomHeight = slotBottom.offsetHeight;
-    const desiredBottomPx = videoHeight * (centerPct / 100);
-    const neededBottomPx = cfg.bilingual
-      ? bottomHeight + halfGap + 10
-      : Math.max(0, bottomHeight - Math.round((metrics.zhFontSize * 1.28) / 2)) + 10;
-    const safeBottom =
-      neededBottomPx > desiredBottomPx ? `${Math.ceil(neededBottomPx)}px` : `${centerPct}%`;
+    // Dynamic control-bar lift & bottom-edge anti-clipping guard.
+    const pos = Parsers.computeOverlayBottomPx({
+      videoHeight,
+      centerPct,
+      bottomSlotHeight: slotBottom.offsetHeight,
+      halfGap,
+      singleLineHalfHeight: Math.round((metrics.zhFontSize * 1.28) / 2),
+      bilingual: Boolean(cfg.bilingual),
+      controlsHeightPx: state.controlsHeightPx,
+    });
+    const safeBottom = pos.lifted ? `${pos.bottomPx}px` : `${centerPct}%`;
     state.lastSafeBottom = safeBottom;
     interactive.style.bottom = safeBottom;
   }
@@ -1087,6 +1321,7 @@
         cueCount: state.timeline.size,
         translatedCount: state.translated.size,
         captureMode: state.captureMode,
+        trackLang: state.activeTrackLang,
         lastError: state.lastError,
         url: location.href,
         usage: { ...state.usage },
@@ -1130,6 +1365,14 @@
       ) {
         state.translated.clear();
         state.inFlight.clear();
+      }
+      if (
+        state.isNetflix &&
+        (state.settings.targetLanguage !== prevLang || state.settings.sourceLanguage !== prevSrcLang)
+      ) {
+        state.activeTrackId = "";
+        state.pendingTrackId = "";
+        syncNetflixManifestTrack();
       }
       state.lastRenderedSignature = "";
       updateNativeCaptionHiding();
@@ -1208,6 +1451,10 @@
     }
 
     if (type === "CLEAR_SUBTITLES") {
+      state.activeTrackId = "";
+      state.pendingTrackId = "";
+      state.activeTrackLang = "";
+      stopRafLoop();
       resetTimeline("idle");
       sendResponse({ ok: true });
       return false;
@@ -1245,6 +1492,17 @@
     { passive: true }
   );
   window.addEventListener("scroll", positionOverlay, { passive: true });
+  window.addEventListener(
+    "mousemove",
+    () => {
+      if (!state.isNetflix || state.controlsThrottleTimer) return;
+      state.controlsThrottleTimer = setTimeout(() => {
+        state.controlsThrottleTimer = null;
+        refreshControlsHeight();
+      }, 100);
+    },
+    { passive: true }
+  );
 
   setInterval(() => {
     refreshActiveVideo();

@@ -275,6 +275,47 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (type === "FETCH_SUBTITLE_URL") {
+    (async () => {
+      const rawUrls = Array.isArray(message.urls) ? message.urls : [];
+      const urls = rawUrls
+        .filter((u) => typeof u === "string" && /^https?:\/\//i.test(u.trim()))
+        .map((u) => u.trim())
+        .slice(0, 6);
+      if (!urls.length) {
+        return { ok: false, error: "无可用的字幕下载链接" };
+      }
+      const MAX_BYTES = 5 * 1024 * 1024;
+      let lastErr = "字幕下载失败";
+      for (const url of urls) {
+        try {
+          const resp = await fetch(url, { credentials: "omit" });
+          if (!resp.ok) {
+            lastErr = `字幕请求失败 (${resp.status})`;
+            continue;
+          }
+          const cl = Number(resp.headers.get("content-length") || "0");
+          if (cl > MAX_BYTES) {
+            lastErr = "字幕文件超过大小上限";
+            continue;
+          }
+          const body = await resp.text();
+          if (body.length < 16 || body.length > MAX_BYTES) {
+            lastErr = "字幕内容为空或异常";
+            continue;
+          }
+          return { ok: true, body, url };
+        } catch (err) {
+          lastErr = String((err && err.message) || err);
+        }
+      }
+      return { ok: false, error: lastErr };
+    })()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: String((err && err.message) || err) }));
+    return true;
+  }
+
   if (type === "START_LIVE_AUDIO") {
     startLiveAudio(message.tabId, message.streamId)
       .then((res) => sendResponse(res))

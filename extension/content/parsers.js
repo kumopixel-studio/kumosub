@@ -260,19 +260,95 @@
     return String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
   }
 
+  function extractRubyTextStyleIds(xmlText) {
+    const raw = String(xmlText || "");
+    const rubyIds = new Set();
+    const styleParents = new Map();
+    const styleRe = /<(?:\w+:)?style\b([^>]*)\/?>/gi;
+    let m;
+    while ((m = styleRe.exec(raw)) !== null) {
+      const attrs = m[1];
+      const id = extractXmlAttr(attrs, "xml:id") || extractXmlAttr(attrs, "id");
+      if (!id) continue;
+      const rubyVal = extractXmlAttr(attrs, "tts:ruby") || extractXmlAttr(attrs, "ruby");
+      if (rubyVal && rubyVal.trim().toLowerCase() === "text") {
+        rubyIds.add(id.trim());
+      }
+      const parentAttr = extractXmlAttr(attrs, "style");
+      if (parentAttr) {
+        const parents = parentAttr.trim().split(/\s+/).filter(Boolean);
+        if (parents.length) styleParents.set(id.trim(), parents);
+      }
+    }
+    for (let iter = 0; iter < 4; iter++) {
+      let changed = false;
+      for (const [id, parents] of styleParents.entries()) {
+        if (rubyIds.has(id)) continue;
+        if (parents.some((pid) => rubyIds.has(pid))) {
+          rubyIds.add(id);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+    return rubyIds;
+  }
+
+  function stripRubyStyleSpans(fragment, rubyIds) {
+    if (!fragment || !rubyIds || rubyIds.size === 0) return fragment;
+    const tokenRe = /<(?:\w+:)?\/span\b[^>]*>|<\/(?:\w+:)?span\b[^>]*>|<(?:\w+:)?span\b[^>]*>/gi;
+    let out = "";
+    let lastIdx = 0;
+    let skipDepth = 0;
+    let m;
+    while ((m = tokenRe.exec(fragment)) !== null) {
+      const tok = m[0];
+      const isClose = tok.startsWith("</");
+      const isSelfClose = /\/>\s*$/.test(tok);
+      if (skipDepth === 0) {
+        out += fragment.slice(lastIdx, m.index);
+      }
+      if (isClose) {
+        if (skipDepth > 0) skipDepth--;
+      } else if (skipDepth > 0) {
+        if (!isSelfClose) skipDepth++;
+      } else {
+        const styleAttr = extractXmlAttr(tok, "style");
+        const refsRuby =
+          styleAttr &&
+          styleAttr
+            .trim()
+            .split(/\s+/)
+            .some((id) => rubyIds.has(id));
+        const inlineRuby = /\b(?:tts:ruby|ruby)\s*=\s*["']text["']/i.test(tok);
+        if (refsRuby || inlineRuby) {
+          if (!isSelfClose) skipDepth = 1;
+        } else {
+          out += tok;
+        }
+      }
+      lastIdx = tokenRe.lastIndex;
+    }
+    if (skipDepth === 0) {
+      out += fragment.slice(lastIdx);
+    }
+    return out;
+  }
+
   function parseTTML(xmlText) {
     const raw = String(xmlText || "");
     const tickRateMatch = raw.match(/\bttp:tickRate\s*=\s*["'](\d+(?:\.\d+)?)["']/i);
     const frameRateMatch = raw.match(/\bttp:frameRate\s*=\s*["'](\d+(?:\.\d+)?)["']/i);
     const tickRate = tickRateMatch ? parseFloat(tickRateMatch[1]) : 10000000;
     const frameRate = frameRateMatch ? parseFloat(frameRateMatch[1]) : 30;
+    const rubyStyleIds = extractRubyTextStyleIds(raw);
 
     const rawCues = [];
     const pRegex = /<(?:\w+:)?p\b([^>]*)>([\s\S]*?)<\/(?:\w+:)?p>/gi;
     let match;
     while ((match = pRegex.exec(raw)) !== null) {
       const attrs = match[1];
-      const inner = match[2];
+      const inner = stripRubyStyleSpans(match[2], rubyStyleIds);
       const beginStr = extractXmlAttr(attrs, "begin");
       if (!beginStr) continue;
       const endStr = extractXmlAttr(attrs, "end");
@@ -479,6 +555,234 @@
     };
   }
 
+  const NETFLIX_TEXT_PROFILE_ORDER = [
+    "imsc1.1",
+    "dfxp-ls-sdh",
+    "simplesdh",
+    "webvtt-lssdh-ios8",
+  ];
+
+  function extractNetflixWatchId(pathname) {
+    const m = String(pathname || "").match(/^\/watch\/(\d+)/i);
+    return m ? m[1] : "";
+  }
+
+  function extractProfileUrls(downloadable) {
+    if (!downloadable || typeof downloadable !== "object") return [];
+    const raw = [];
+    if (Array.isArray(downloadable.urls)) {
+      for (let i = 0; i < downloadable.urls.length; i++) {
+        const item = downloadable.urls[i];
+        const u = typeof item === "string" ? item : item && item.url;
+        if (typeof u === "string") raw.push(u);
+      }
+    }
+    if (downloadable.downloadUrls && typeof downloadable.downloadUrls === "object") {
+      const vals = Object.values(downloadable.downloadUrls);
+      for (let i = 0; i < vals.length; i++) {
+        if (typeof vals[i] === "string") raw.push(vals[i]);
+      }
+    }
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const u = raw[i].trim();
+      if (!/^https?:\/\//i.test(u) || seen.has(u)) continue;
+      seen.add(u);
+      out.push(u);
+    }
+    return out;
+  }
+
+  function extractNetflixManifestTracks(manifestObj) {
+    const src =
+      manifestObj && manifestObj.result && Array.isArray(manifestObj.result.timedtexttracks)
+        ? manifestObj.result
+        : manifestObj;
+    if (!src || !Array.isArray(src.timedtexttracks)) {
+      return { movieId: "", originalAudioLang: "", tracks: [] };
+    }
+
+    let originalAudioLang = "";
+    if (Array.isArray(src.audio_tracks) && src.audio_tracks.length > 0) {
+      const nativeAudio = src.audio_tracks.find(function (a) {
+        return a && (a.isNative || a.original);
+      });
+      const chosenAudio = nativeAudio || src.audio_tracks[0];
+      if (chosenAudio && chosenAudio.language) {
+        originalAudioLang = String(chosenAudio.language).toLowerCase();
+      }
+    }
+
+    const tracks = [];
+    for (let i = 0; i < src.timedtexttracks.length; i++) {
+      const track = src.timedtexttracks[i];
+      if (!track || track.isNoneTrack || !track.ttDownloadables) continue;
+      const dlMap = track.ttDownloadables;
+      const availableKeys = Object.keys(dlMap);
+      let pickedProfile = "";
+      let pickedUrls = [];
+
+      for (let j = 0; j < NETFLIX_TEXT_PROFILE_ORDER.length; j++) {
+        const key = NETFLIX_TEXT_PROFILE_ORDER[j];
+        if (!dlMap[key]) continue;
+        const urls = extractProfileUrls(dlMap[key]);
+        if (urls.length > 0) {
+          pickedProfile = key;
+          pickedUrls = urls;
+          break;
+        }
+      }
+      if (!pickedUrls.length) {
+        for (let j = 0; j < availableKeys.length; j++) {
+          const key = availableKeys[j];
+          if (/isc|image|cmisc/i.test(key)) continue;
+          const urls = extractProfileUrls(dlMap[key]);
+          if (urls.length > 0) {
+            pickedProfile = key;
+            pickedUrls = urls;
+            break;
+          }
+        }
+      }
+      if (!pickedUrls.length) continue;
+
+      tracks.push({
+        trackId: String(track.new_track_id || track.id || ""),
+        language: String(track.language || "").toLowerCase(),
+        languageDescription: String(track.languageDescription || ""),
+        rawTrackType: String(track.rawTrackType || track.trackType || "").toUpperCase(),
+        isForcedNarrative: Boolean(track.isForcedNarrative),
+        profile: pickedProfile,
+        urls: pickedUrls,
+      });
+    }
+
+    return {
+      movieId: String(src.movieId || src.viewableId || ""),
+      originalAudioLang,
+      tracks,
+    };
+  }
+
+  function primaryLangCode(code) {
+    return String(code || "").toLowerCase().split(/[-_]/)[0].trim();
+  }
+
+  function isTargetChineseLang(lang, targetLang) {
+    const target = String(targetLang || "");
+    return target.includes("中文") && primaryLangCode(lang) === "zh";
+  }
+
+  function scoreNetflixTrack(track, preferredType) {
+    let score = 0;
+    const type = String(track.rawTrackType || "").toUpperCase();
+    const wantCc = String(preferredType || "").toUpperCase() === "CLOSEDCAPTIONS";
+    if (wantCc) {
+      if (type === "CLOSEDCAPTIONS") score += 40;
+      else if (type === "SUBTITLES") score += 25;
+    } else {
+      if (type === "SUBTITLES") score += 40;
+      else if (type === "CLOSEDCAPTIONS") score += 20;
+      else score += 25;
+    }
+    const profileIdx = NETFLIX_TEXT_PROFILE_ORDER.indexOf(track.profile);
+    if (profileIdx !== -1) {
+      score += (NETFLIX_TEXT_PROFILE_ORDER.length - profileIdx) * 5;
+    }
+    return score;
+  }
+
+  function selectBestNetflixTrack(tracks, playerState, settings) {
+    const valid = (Array.isArray(tracks) ? tracks : []).filter(function (t) {
+      return t && !t.isForcedNarrative && Array.isArray(t.urls) && t.urls.length > 0;
+    });
+    if (valid.length === 0) return null;
+
+    const targetLang = (settings && settings.targetLanguage) || "简体中文";
+    const srcLangCfg = String((settings && settings.sourceLanguage) || "auto").toLowerCase();
+    const tt = playerState && playerState.timedTextTrack;
+
+    // Step 1: Respect active non-target, non-forced Netflix subtitle track.
+    if (tt && !tt.isNoneTrack && !tt.isForcedNarrative) {
+      const ttLang = String(tt.bcp47 || "").toLowerCase();
+      const ttId = String(tt.trackId || "");
+      const isOff = !ttLang || ttLang === "none" || ttLang === "off";
+      if (!isOff && !isTargetChineseLang(ttLang, targetLang)) {
+        if (ttId) {
+          const exact = valid.find(function (t) {
+            return t.trackId && t.trackId === ttId;
+          });
+          if (exact) return exact;
+        }
+        const ttPrimary = primaryLangCode(ttLang);
+        const byLang = valid
+          .filter(function (t) {
+            return primaryLangCode(t.language) === ttPrimary;
+          })
+          .sort(function (a, b) {
+            return scoreNetflixTrack(b, tt.rawTrackType) - scoreNetflixTrack(a, tt.rawTrackType);
+          });
+        if (byLang.length > 0) return byLang[0];
+      }
+    }
+
+    // Step 2: Match explicit sourceLanguage first, else active/original audio language.
+    const candidateLangs = [];
+    if (srcLangCfg && srcLangCfg !== "auto") {
+      candidateLangs.push(primaryLangCode(srcLangCfg));
+    }
+    const audioLang = primaryLangCode(
+      (playerState && playerState.audioTrack && playerState.audioTrack.bcp47) ||
+        (playerState && playerState.originalAudioLang) ||
+        ""
+    );
+    if (audioLang && !candidateLangs.includes(audioLang)) {
+      candidateLangs.push(audioLang);
+    }
+
+    for (let i = 0; i < candidateLangs.length; i++) {
+      const lang = candidateLangs[i];
+      if (!lang) continue;
+      const matches = valid
+        .filter(function (t) {
+          return primaryLangCode(t.language) === lang;
+        })
+        .sort(function (a, b) {
+          return scoreNetflixTrack(b, "SUBTITLES") - scoreNetflixTrack(a, "SUBTITLES");
+        });
+      if (matches.length > 0) return matches[0];
+    }
+
+    // Step 3: Fallback to highest-scoring non-target track.
+    const nonTarget = valid
+      .filter(function (t) {
+        return !isTargetChineseLang(t.language, targetLang);
+      })
+      .sort(function (a, b) {
+        return scoreNetflixTrack(b, "SUBTITLES") - scoreNetflixTrack(a, "SUBTITLES");
+      });
+    return nonTarget.length > 0 ? nonTarget[0] : null;
+  }
+
+  function computeOverlayBottomPx(opts) {
+    const o = opts || {};
+    const h = Math.max(80, Number(o.videoHeight) || 720);
+    const centerPct = Math.max(8, Math.min(45, Number(o.centerPct) || 20));
+    const desiredPx = h * (centerPct / 100);
+    const bottomSlotHeight = Math.max(0, Number(o.bottomSlotHeight) || 0);
+    const halfGap = Math.max(0, Number(o.halfGap) || 0);
+    const singleLineHalfHeight = Math.max(0, Number(o.singleLineHalfHeight) || 0);
+    const belowSeamPx = o.bilingual
+      ? bottomSlotHeight + halfGap
+      : Math.max(0, bottomSlotHeight - singleLineHalfHeight);
+    const controls = Math.max(0, Number(o.controlsHeightPx) || 0);
+    const minFloorPx = (controls > 0 ? controls + 14 : 10) + belowSeamPx;
+    const lifted = minFloorPx > desiredPx;
+    const bottomPx = Math.min(h - 40, Math.max(desiredPx, minFloorPx));
+    return { bottomPx: Math.ceil(bottomPx), lifted };
+  }
+
   class TimelineStore {
     constructor() {
       this._cues = [];
@@ -668,6 +972,10 @@
     shouldStartTranslatingVideo,
     isForeignLanguagePlaceholder,
     computeResponsiveSubtitleMetrics,
+    extractNetflixWatchId,
+    extractNetflixManifestTracks,
+    selectBestNetflixTrack,
+    computeOverlayBottomPx,
     TimelineStore,
   };
 

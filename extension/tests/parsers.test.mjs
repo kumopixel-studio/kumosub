@@ -41,6 +41,10 @@ const {
   shouldStartTranslatingVideo,
   isForeignLanguagePlaceholder,
   computeResponsiveSubtitleMetrics,
+  extractNetflixWatchId,
+  extractNetflixManifestTracks,
+  selectBestNetflixTrack,
+  computeOverlayBottomPx,
   TimelineStore,
 } = require("../content/parsers.js");
 
@@ -626,4 +630,177 @@ test("collapseSingleSpeakerNewlines and tightened colon guard preserve normal cl
   assert.equal(stripTranslatedSpeakerPrefix("JOHN: Wait up"), "Wait up");
   assert.equal(stripSdhSpeakerLabels("原因很简单：他撒谎了"), "原因很简单：他撒谎了");
   assert.equal(stripSdhSpeakerLabels("托尼·斯塔克：开始吧"), "开始吧");
+});
+
+test("parseTTML strips Netflix IMSC 1.1 styling-referenced and inherited ruby text spans", () => {
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:tts="http://www.w3.org/ns/ttml#styling" ttp:tickRate="10000000">
+  <head>
+    <styling>
+      <style xml:id="s_rc" tts:ruby="container"/>
+      <style xml:id="s_rb" tts:ruby="base"/>
+      <style xml:id="s_rt" tts:ruby="text"/>
+      <style xml:id="s_rt_sub" style="s_rt"/>
+    </styling>
+  </head>
+  <body><div>
+    <p begin="10000000t" end="40000000t"><span style="s_rc"><span style="s_rb">江陵</span><span style="s_rt">カンヌン</span></span>に着いた</p>
+    <p begin="50000000t" end="80000000t"><span style="s_rc"><span style="s_rb">東京</span><span style="s_rt_sub"><span>とうきょう</span></span></span>へ行く</p>
+  </div></body>
+</tt>`;
+  const cues = parseTTML(xml);
+  assert.equal(cues.length, 2);
+  assert.equal(cues[0].text, "江陵に着いた");
+  assert.equal(cues[1].text, "東京へ行く");
+});
+
+test("extractNetflixWatchId, extractNetflixManifestTracks, and selectBestNetflixTrack", () => {
+  assert.equal(extractNetflixWatchId("/watch/81234567"), "81234567");
+  assert.equal(extractNetflixWatchId("/watch/81234567?trackId=123"), "81234567");
+  assert.equal(extractNetflixWatchId("/browse"), "");
+
+  const manifest = {
+    result: {
+      movieId: 81234567,
+      audio_tracks: [{ language: "ja", isNative: true }],
+      timedtexttracks: [
+        {
+          new_track_id: "T_NONE",
+          isNoneTrack: true,
+          language: "off",
+        },
+        {
+          new_track_id: "T_JA_FORCED",
+          language: "ja",
+          rawTrackType: "SUBTITLES",
+          isForcedNarrative: true,
+          ttDownloadables: {
+            "imsc1.1": { urls: [{ url: "https://cdn.nflxvideo.net/ja_forced.xml" }] },
+          },
+        },
+        {
+          new_track_id: "T_JA_CC",
+          language: "ja",
+          rawTrackType: "CLOSEDCAPTIONS",
+          isForcedNarrative: false,
+          ttDownloadables: {
+            "dfxp-ls-sdh": { downloadUrls: { a: "https://cdn.nflxvideo.net/ja_cc.xml" } },
+          },
+        },
+        {
+          new_track_id: "T_JA_SUB",
+          language: "ja",
+          rawTrackType: "SUBTITLES",
+          isForcedNarrative: false,
+          ttDownloadables: {
+            "imsc1.1": { urls: [{ url: "https://cdn.nflxvideo.net/ja_sub.xml" }] },
+            "webvtt-lssdh-ios8": { urls: [{ url: "https://cdn.nflxvideo.net/ja_sub.vtt" }] },
+          },
+        },
+        {
+          new_track_id: "T_EN_SUB",
+          language: "en",
+          rawTrackType: "SUBTITLES",
+          isForcedNarrative: false,
+          ttDownloadables: {
+            "dfxp-ls-sdh": { downloadUrls: { a: "https://cdn.nflxvideo.net/en_sub.xml" } },
+          },
+        },
+        {
+          new_track_id: "T_ZH_SUB",
+          language: "zh-Hans",
+          rawTrackType: "SUBTITLES",
+          isForcedNarrative: false,
+          ttDownloadables: {
+            "imsc1.1": { urls: [{ url: "https://cdn.nflxvideo.net/zh_sub.xml" }] },
+          },
+        },
+      ],
+    },
+  };
+
+  const extracted = extractNetflixManifestTracks(manifest);
+  assert.equal(extracted.movieId, "81234567");
+  assert.equal(extracted.originalAudioLang, "ja");
+  assert.equal(extracted.tracks.length, 5);
+  assert.equal(
+    extracted.tracks.find((t) => t.trackId === "T_JA_SUB").profile,
+    "imsc1.1"
+  );
+
+  // Active Chinese track -> skip target language, fall back to original audio non-SDH SUBTITLES!
+  const pickFromZh = selectBestNetflixTrack(
+    extracted.tracks,
+    {
+      originalAudioLang: "ja",
+      audioTrack: { bcp47: "ja" },
+      timedTextTrack: { bcp47: "zh-Hans", trackId: "T_ZH_SUB", rawTrackType: "SUBTITLES" },
+    },
+    { sourceLanguage: "auto", targetLanguage: "简体中文" }
+  );
+  assert.equal(pickFromZh.trackId, "T_JA_SUB");
+
+  // Subtitles OFF -> still picks original audio non-SDH SUBTITLES!
+  const pickFromOff = selectBestNetflixTrack(
+    extracted.tracks,
+    {
+      originalAudioLang: "ja",
+      audioTrack: { bcp47: "ja" },
+      timedTextTrack: { bcp47: "off", isNoneTrack: true },
+    },
+    { sourceLanguage: "auto", targetLanguage: "简体中文" }
+  );
+  assert.equal(pickFromOff.trackId, "T_JA_SUB");
+
+  // Explicit non-target English track selected by user -> honors user's choice!
+  const pickUserEn = selectBestNetflixTrack(
+    extracted.tracks,
+    {
+      originalAudioLang: "ja",
+      audioTrack: { bcp47: "ja" },
+      timedTextTrack: { bcp47: "en", trackId: "T_EN_SUB", rawTrackType: "SUBTITLES" },
+    },
+    { sourceLanguage: "auto", targetLanguage: "简体中文" }
+  );
+  assert.equal(pickUserEn.trackId, "T_EN_SUB");
+
+  // Forced-narrative active -> ignore forced, pick full original audio track!
+  const pickFromForced = selectBestNetflixTrack(
+    extracted.tracks,
+    {
+      originalAudioLang: "ja",
+      audioTrack: { bcp47: "ja" },
+      timedTextTrack: { bcp47: "ja", trackId: "T_JA_FORCED", isForcedNarrative: true },
+    },
+    { sourceLanguage: "auto", targetLanguage: "简体中文" }
+  );
+  assert.equal(pickFromForced.trackId, "T_JA_SUB");
+});
+
+test("computeOverlayBottomPx lifts smoothly above active Netflix controls bar", () => {
+  // Hidden controls at 720p, 20% seam (144px), 1-line bottom (30px + 3px) -> stays at 20%.
+  const hidden = computeOverlayBottomPx({
+    videoHeight: 720,
+    centerPct: 20,
+    bottomSlotHeight: 30,
+    halfGap: 3,
+    singleLineHalfHeight: 14,
+    bilingual: true,
+    controlsHeightPx: 0,
+  });
+  assert.equal(hidden.lifted, false);
+  assert.equal(hidden.bottomPx, 144);
+
+  // Visible Netflix controls bar (130px) + 2-line bottom (60px + 3px) -> lifts above controls!
+  const visible = computeOverlayBottomPx({
+    videoHeight: 720,
+    centerPct: 20,
+    bottomSlotHeight: 60,
+    halfGap: 3,
+    singleLineHalfHeight: 14,
+    bilingual: true,
+    controlsHeightPx: 130,
+  });
+  assert.equal(visible.lifted, true);
+  assert.equal(visible.bottomPx, 207); // 130 + 14 + 60 + 3
 });

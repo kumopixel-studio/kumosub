@@ -2,6 +2,20 @@
 
 All notable changes to KumoSub are documented in this file.
 
+## [1.3.0] - 2026-12-26
+
+### Added
+- **Netflix Deep Optimization Suite (`netflix_manifest` Direct Mode)**:
+  - Added a lightweight Netflix-only `JSON.parse` manifest hook and Cadmium player bridge (`getTimedTextTrack` / `getAudioTrack`) in `extension/content/page_hook.js`, keeping existing `fetch` / `XHR` sniffing as fallback.
+  - Added pure manifest parsing and smart track selection (`extractNetflixWatchId`, `extractNetflixManifestTracks`, `selectBestNetflixTrack`) in `extension/content/parsers.js`: prioritizes `imsc1.1` > `dfxp-ls-sdh` > `simplesdh` > `webvtt-lssdh-ios8`, filters out forced-narrative / `isNoneTrack`, prefers non-SDH `SUBTITLES` over `CLOSEDCAPTIONS`, and automatically selects the original-audio subtitle track when Netflix captions are OFF or set to Chinese.
+  - Added CORS-free `FETCH_SUBTITLE_URL` handler in `extension/background/service_worker.js` to download full signed Netflix subtitle tracks immediately without waiting for chunked sniffs.
+- **IMSC 1.1 `<styling>` Ruby Reference Stripping**:
+  - Added `extractRubyTextStyleIds` and balanced `stripRubyStyleSpans` in `parseTTML` to strip Japanese furigana referenced via `<style xml:id="..." tts:ruby="text"/>` (including inherited style chains and nested spans).
+- **Dynamic Control-Bar Avoidance, Post-Play Guard, 60fps Sync & Fast-Seek Micro-Batch**:
+  - Added `computeOverlayBottomPx` + throttled `MutationObserver` on `[data-uia="watch-video--bottom-controls-container"]` with smooth `transition: bottom 0.16s ease-out` so dual-layer subtitles lift cleanly whenever Netflix bottom controls appear.
+  - Added Post-Play minimized-player hiding (`isNetflixMinimizedPostPlay`), episode-switch manifest reset/re-sync, expanded `NATIVE_HIDE_CSS` (`.player-timedtext-text-container`, `svg`, `img`), 60fps `requestAnimationFrame` active playback sync, and fast-seek micro-batching (`batchSize: 4` when cues inside `[t-1, t+6]` are untranslated).
+  - Updated popup status display to show `奈飞直连` and active track language (e.g. `(ja)`).
+
 ## [1.2.5] - 2026-12-26
 
 ### Fixed

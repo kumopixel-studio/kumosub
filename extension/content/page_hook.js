@@ -14,6 +14,9 @@
   const SUBTITLE_URL_RE = /(?:\.vtt|\.srt|\.ttml|\.dfxp|timedtext|subtitles?|captions?|bfs\/subtitle|textstream|nflxvideo\.net\/range|webvtt|xml|ttml)/i;
   const MAX_TEXT_BYTES = 5 * 1024 * 1024;
   const MAX_NFLX_PROBE_BYTES = 2 * 1024 * 1024;
+  const IS_NETFLIX = /(^|\.)netflix\.com$/i.test(String(location.hostname || ""));
+  const postedManifestSigs = new Set();
+  let lastPlayerStateSig = "";
 
   function isNetflixPreviewPage() {
     try {
@@ -189,4 +192,161 @@
     } catch (_) {}
     return origSend.apply(this, arguments);
   };
+
+  // --- Netflix-only: lightweight JSON.parse manifest hook & Cadmium player bridge ---
+  function sanitizeManifestCandidate(obj) {
+    const src =
+      obj && obj.result && Array.isArray(obj.result.timedtexttracks)
+        ? obj.result
+        : obj && Array.isArray(obj.timedtexttracks)
+          ? obj
+          : null;
+    if (!src || !src.timedtexttracks.length) return null;
+
+    const movieId = String(src.movieId || src.viewableId || "");
+    const audioTracks = Array.isArray(src.audio_tracks)
+      ? src.audio_tracks.map(function (a) {
+          return {
+            language: a && a.language ? String(a.language) : "",
+            isNative: Boolean(a && a.isNative),
+            original: Boolean(a && a.original),
+          };
+        })
+      : [];
+    const timedtexttracks = [];
+    for (let i = 0; i < src.timedtexttracks.length; i++) {
+      const t = src.timedtexttracks[i];
+      if (!t || !t.ttDownloadables) continue;
+      timedtexttracks.push({
+        new_track_id: t.new_track_id || "",
+        id: t.id || "",
+        language: t.language || "",
+        languageDescription: t.languageDescription || "",
+        rawTrackType: t.rawTrackType || "",
+        trackType: t.trackType || "",
+        isForcedNarrative: Boolean(t.isForcedNarrative),
+        isNoneTrack: Boolean(t.isNoneTrack),
+        ttDownloadables: t.ttDownloadables,
+      });
+    }
+    if (!timedtexttracks.length) return null;
+    return { movieId, audio_tracks: audioTracks, timedtexttracks };
+  }
+
+  function postNetflixManifest(rawObj) {
+    const manifest = sanitizeManifestCandidate(rawObj);
+    if (!manifest) return;
+    const sig =
+      manifest.movieId +
+      "|" +
+      manifest.timedtexttracks.length +
+      "|" +
+      manifest.timedtexttracks
+        .map(function (t) {
+          return String(t.new_track_id || t.id || t.language);
+        })
+        .join(",");
+    if (postedManifestSigs.has(sig)) return;
+    if (postedManifestSigs.size > 40) postedManifestSigs.clear();
+    postedManifestSigs.add(sig);
+    try {
+      window.postMessage(
+        { source: "KUMOSUB_NETFLIX_MANIFEST", manifest },
+        "*"
+      );
+    } catch (_) {}
+  }
+
+  function serializeTrack(track) {
+    if (!track || typeof track !== "object") return null;
+    return {
+      bcp47: track.bcp47 ? String(track.bcp47) : "",
+      trackId: track.trackId ? String(track.trackId) : "",
+      rawTrackType: track.rawTrackType ? String(track.rawTrackType) : "",
+      isForcedNarrative: Boolean(track.isForcedNarrative),
+      displayName: track.displayName ? String(track.displayName) : "",
+      isNoneTrack: Boolean(track.isNoneTrack),
+    };
+  }
+
+  function pollNetflixCadmiumState() {
+    if (!IS_NETFLIX || isNetflixPreviewPage()) return;
+    try {
+      const api =
+        window.netflix &&
+        window.netflix.appContext &&
+        window.netflix.appContext.state &&
+        window.netflix.appContext.state.playerApp &&
+        window.netflix.appContext.state.playerApp.getAPI &&
+        window.netflix.appContext.state.playerApp.getAPI();
+      const vp = api && api.videoPlayer;
+      if (!vp || typeof vp.getAllPlayerSessionIds !== "function") return;
+      const ids = vp.getAllPlayerSessionIds();
+      if (!Array.isArray(ids) || !ids.length) return;
+
+      const watchMatch = String(location.pathname || "").match(/^\/watch\/(\d+)/i);
+      const watchId = watchMatch ? watchMatch[1] : "";
+      let sessionId =
+        ids.find(function (id) {
+          return String(id).startsWith("watch-");
+        }) ||
+        (watchId &&
+          ids.find(function (id) {
+            return String(id).includes(watchId);
+          })) ||
+        ids[0];
+      const player = vp.getVideoPlayerBySessionId && vp.getVideoPlayerBySessionId(sessionId);
+      if (!player) return;
+
+      const audioTrack =
+        typeof player.getAudioTrack === "function" ? serializeTrack(player.getAudioTrack()) : null;
+      const timedTextTrack =
+        typeof player.getTimedTextTrack === "function"
+          ? serializeTrack(player.getTimedTextTrack())
+          : null;
+      const movieId =
+        watchId ||
+        (typeof player.getMovieId === "function" ? String(player.getMovieId() || "") : "");
+      const payload = { movieId, audioTrack, timedTextTrack };
+      const sig = JSON.stringify(payload);
+      if (sig === lastPlayerStateSig) return;
+      lastPlayerStateSig = sig;
+      window.postMessage(
+        {
+          source: "KUMOSUB_NETFLIX_PLAYER_STATE",
+          movieId,
+          audioTrack,
+          timedTextTrack,
+        },
+        "*"
+      );
+    } catch (_) {}
+  }
+
+  if (IS_NETFLIX) {
+    const origJsonParse = JSON.parse;
+    if (typeof origJsonParse === "function") {
+      JSON.parse = function () {
+        const res = origJsonParse.apply(this, arguments);
+        try {
+          if (res && typeof res === "object") {
+            if (Array.isArray(res)) {
+              if (res.length <= 8) {
+                for (let i = 0; i < res.length; i++) {
+                  const el = res[i];
+                  if (el && (el.timedtexttracks || (el.result && el.result.timedtexttracks))) {
+                    postNetflixManifest(el);
+                  }
+                }
+              }
+            } else if (res.timedtexttracks || (res.result && res.result.timedtexttracks)) {
+              postNetflixManifest(res);
+            }
+          }
+        } catch (_) {}
+        return res;
+      };
+    }
+    setInterval(pollNetflixCadmiumState, 600);
+  }
 })();

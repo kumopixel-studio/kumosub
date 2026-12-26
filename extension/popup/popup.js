@@ -207,11 +207,13 @@ async function refreshStatus() {
     dot.classList.add("ok");
     const modeName =
       {
+        netflix_manifest: "奈飞直连",
         network: "轨道拦截",
         texttrack: "原生轨道",
         import: "本地字幕",
       }[status.captureMode] || "时间轴";
-    txt.textContent = `已捕获 ${status.cueCount} 条字幕 · 已预译 ${status.translatedCount} 条 · ${modeName} 0延迟同步`;
+    const langTag = status.trackLang ? ` (${status.trackLang})` : "";
+    txt.textContent = `已捕获 ${status.cueCount} 条字幕${langTag} · 已预译 ${status.translatedCount} 条 · ${modeName} 0延迟同步`;
     return;
   }
   if (status.captureMode === "dom") {
@@ -220,7 +222,7 @@ async function refreshStatus() {
     return;
   }
   if (status.hasVideo) {
-    txt.textContent = "已检测到正片 · 播放并开启 CC 后自动预译前方 3 分钟";
+    txt.textContent = "已检测到正片 · 播放后自动加载字幕并预译前方 3 分钟";
     return;
   }
   txt.textContent = "等待播放带字幕的视频...";
