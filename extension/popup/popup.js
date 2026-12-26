@@ -6,6 +6,7 @@ const $ = (id) => document.getElementById(id);
 
 let activeStylePreset = "cinema";
 let liveAudioActive = false;
+let currentTimeOffsetSec = 0;
 
 function sendBg(msg) {
   return new Promise((resolve) => {
@@ -122,13 +123,14 @@ function updateLiveBar(active, hintText) {
 function syncSliderLabels() {
   $("zhFontVal").textContent = $("zhFontSize").value;
   $("srcFontVal").textContent = $("srcFontSize").value;
-  $("strokeVal").textContent = $("strokeWidth").value;
+  $("strokeVal").textContent = Number($("strokeWidth").value).toFixed(1);
+  $("letterSpacingVal").textContent = Number($("letterSpacing").value).toFixed(1);
   $("lineGapVal").textContent = $("lineGap").value;
   $("bottomOffsetVal").textContent = $("bottomOffsetPct").value;
   $("maxWidthVal").textContent = $("maxWidthPct").value;
   $("bgOpacityVal").textContent = $("bgOpacity").value;
   $("srcOpacityVal").textContent = $("srcOpacity").value;
-  const offset = Number($("timeOffsetSec").value) || 0;
+  const offset = Number(currentTimeOffsetSec) || 0;
   $("timeOffsetVal").textContent = `${offset > 0 ? "+" : ""}${offset.toFixed(1)}s`;
 }
 
@@ -142,13 +144,42 @@ function highlightPresetAndSwatches(presetKey, zhColor) {
   });
 }
 
+function applyPreviewPill(el, cfg) {
+  if (cfg.bgOpacity <= 0) {
+    el.style.background = "transparent";
+    el.style.backdropFilter = "none";
+    el.style.border = "none";
+    el.style.borderRadius = "0";
+    el.style.padding = "0 3px";
+  } else if (cfg.stylePreset === "glass") {
+    el.style.background = `rgba(12, 16, 26, ${(cfg.bgOpacity / 100).toFixed(2)})`;
+    el.style.backdropFilter = "blur(10px)";
+    el.style.border = "1px solid rgba(255,255,255,0.14)";
+    el.style.borderRadius = "5px";
+    el.style.padding = "2px 8px";
+  } else {
+    el.style.background = `rgba(10, 12, 18, ${(cfg.bgOpacity / 100).toFixed(2)})`;
+    el.style.backdropFilter = "none";
+    el.style.border = "none";
+    el.style.borderRadius = "5px";
+    el.style.padding = "2px 8px";
+  }
+}
+
 function renderLivePreview() {
   const cfg = readForm();
   const box = $("previewBox");
   const src = $("previewSrc");
   const zh = $("previewZh");
 
-  src.style.display = cfg.bilingual ? "block" : "none";
+  src.className = "preview-src preview-line";
+  zh.className = "preview-zh preview-line";
+
+  box.style.background = "transparent";
+  box.style.borderColor = "transparent";
+  box.style.gap = `${Math.max(2, Math.round(cfg.lineGap * 0.65))}px`;
+
+  src.style.display = cfg.bilingual ? "inline-block" : "none";
   if (cfg.sourceOnTop) {
     box.appendChild(src);
     box.appendChild(zh);
@@ -157,34 +188,26 @@ function renderLivePreview() {
     box.appendChild(src);
   }
 
-  box.style.gap = `${Math.max(0, Math.round(cfg.lineGap * 0.6))}px`;
-  const strokeW = cfg.strokeWidth > 0 ? `${(cfg.strokeWidth * 1.15).toFixed(1)}px rgba(0,0,0,0.94)` : "0px transparent";
-  const shadow = "0 1px 4px rgba(0,0,0,0.9)";
+  const zhStroke =
+    cfg.strokeWidth > 0 ? `${(cfg.strokeWidth * 0.62).toFixed(1)}px rgba(0,0,0,0.92)` : "0px transparent";
+  const srcStroke =
+    cfg.strokeWidth > 0 ? `${(cfg.strokeWidth * 0.42).toFixed(1)}px rgba(0,0,0,0.86)` : "0px transparent";
 
-  src.style.fontSize = `${Math.max(9, Math.round(cfg.srcFontSize * 0.56))}px`;
+  src.style.fontSize = `${Math.max(9, Math.round(cfg.srcFontSize * 0.58))}px`;
   src.style.color = cfg.srcColor;
   src.style.opacity = String(cfg.srcOpacity / 100);
-  src.style.webkitTextStroke = strokeW;
-  src.style.textShadow = shadow;
+  src.style.letterSpacing = `${(cfg.letterSpacing * 0.35).toFixed(1)}px`;
+  src.style.webkitTextStroke = srcStroke;
+  src.style.textShadow = "0 1px 2px rgba(0,0,0,0.94), 0 2px 5px rgba(0,0,0,0.78)";
+  applyPreviewPill(src, cfg);
 
-  zh.style.fontSize = `${Math.max(12, Math.round(cfg.zhFontSize * 0.56))}px`;
+  zh.style.fontSize = `${Math.max(12, Math.round(cfg.zhFontSize * 0.58))}px`;
   zh.style.color = cfg.zhColor;
-  zh.style.webkitTextStroke = strokeW;
-  zh.style.textShadow = shadow;
-
-  if (cfg.bgOpacity <= 0) {
-    box.style.background = "transparent";
-    box.style.backdropFilter = "none";
-    box.style.borderColor = "transparent";
-  } else if (cfg.stylePreset === "glass") {
-    box.style.background = `rgba(12, 16, 26, ${(cfg.bgOpacity / 100).toFixed(2)})`;
-    box.style.backdropFilter = "blur(8px)";
-    box.style.borderColor = "rgba(255,255,255,0.16)";
-  } else {
-    box.style.background = `rgba(10, 12, 18, ${(cfg.bgOpacity / 100).toFixed(2)})`;
-    box.style.backdropFilter = "none";
-    box.style.borderColor = "transparent";
-  }
+  zh.style.fontWeight = String(cfg.fontWeight || 600);
+  zh.style.letterSpacing = `${(cfg.letterSpacing * 0.58).toFixed(1)}px`;
+  zh.style.webkitTextStroke = zhStroke;
+  zh.style.textShadow = "0 1px 2px rgba(0,0,0,0.96), 0 2px 7px rgba(0,0,0,0.85)";
+  applyPreviewPill(zh, cfg);
 
   highlightPresetAndSwatches(cfg.stylePreset, cfg.zhColor);
 }
@@ -206,18 +229,19 @@ function readForm() {
     hideNativeSubtitles: $("hideNativeSubtitles").checked,
     sourceOnTop: $("sourceOnTop").checked,
     stylePreset: activeStylePreset,
-    zhFontSize: Number($("zhFontSize").value) || 30,
-    srcFontSize: Number($("srcFontSize").value) || 17,
+    zhFontSize: Number($("zhFontSize").value) || 28,
+    srcFontSize: Number($("srcFontSize").value) || 15,
     zhColor: $("zhColor").value || stylePresetObj.zhColor,
     srcColor: stylePresetObj.srcColor,
-    srcOpacity: Number($("srcOpacity").value) || 88,
+    srcOpacity: Number($("srcOpacity").value) || 82,
     strokeWidth: Number($("strokeWidth").value),
     lineGap: Number($("lineGap").value),
+    letterSpacing: Number($("letterSpacing").value),
     maxWidthPct: Number($("maxWidthPct").value) || 76,
-    fontWeight: stylePresetObj.fontWeight || 700,
-    bottomOffsetPct: Number($("bottomOffsetPct").value) || 7,
+    fontWeight: stylePresetObj.fontWeight || 600,
+    bottomOffsetPct: Number($("bottomOffsetPct").value) || 4,
     bgOpacity: Number($("bgOpacity").value),
-    timeOffsetSec: Number($("timeOffsetSec").value) || 0,
+    timeOffsetSec: Number(currentTimeOffsetSec) || 0,
   };
 }
 
@@ -239,15 +263,16 @@ function populateForm(s) {
   $("sourceOnTop").checked = Boolean(s.sourceOnTop);
 
   $("zhColor").value = s.zhColor || "#FFFFFF";
-  $("srcOpacity").value = s.srcOpacity != null ? s.srcOpacity : 88;
-  $("zhFontSize").value = s.zhFontSize || 30;
-  $("srcFontSize").value = s.srcFontSize || 17;
-  $("strokeWidth").value = s.strokeWidth != null ? s.strokeWidth : 2;
-  $("lineGap").value = s.lineGap != null ? s.lineGap : 4;
-  $("bottomOffsetPct").value = s.bottomOffsetPct != null ? s.bottomOffsetPct : 7;
+  $("srcOpacity").value = s.srcOpacity != null ? s.srcOpacity : 82;
+  $("zhFontSize").value = s.zhFontSize || 28;
+  $("srcFontSize").value = s.srcFontSize || 15;
+  $("strokeWidth").value = s.strokeWidth != null ? s.strokeWidth : 1.0;
+  $("letterSpacing").value = s.letterSpacing != null ? s.letterSpacing : 1.5;
+  $("lineGap").value = s.lineGap != null ? s.lineGap : 8;
+  $("bottomOffsetPct").value = s.bottomOffsetPct != null ? s.bottomOffsetPct : 4;
   $("maxWidthPct").value = s.maxWidthPct || 76;
   $("bgOpacity").value = s.bgOpacity != null ? s.bgOpacity : 0;
-  $("timeOffsetSec").value = s.timeOffsetSec != null ? s.timeOffsetSec : 0;
+  currentTimeOffsetSec = Number(s.timeOffsetSec) || 0;
 
   syncSliderLabels();
   renderLivePreview();
@@ -340,6 +365,7 @@ function applyStylePreset(key) {
   $("zhColor").value = preset.zhColor;
   $("srcOpacity").value = preset.srcOpacity;
   $("strokeWidth").value = preset.strokeWidth;
+  $("letterSpacing").value = preset.letterSpacing;
   $("lineGap").value = preset.lineGap;
   $("maxWidthPct").value = preset.maxWidthPct;
   syncSliderLabels();
@@ -374,11 +400,11 @@ $("zhColor").addEventListener("change", saveAndApply);
   "srcFontSize",
   "srcOpacity",
   "strokeWidth",
+  "letterSpacing",
   "lineGap",
   "bottomOffsetPct",
   "maxWidthPct",
   "bgOpacity",
-  "timeOffsetSec",
 ].forEach((id) => {
   $(id).addEventListener("input", () => {
     syncSliderLabels();
@@ -388,11 +414,19 @@ $("zhColor").addEventListener("change", saveAndApply);
   $(id).addEventListener("change", saveAndApply);
 });
 
-$("timeOffsetVal").addEventListener("click", (e) => {
-  e.preventDefault();
-  $("timeOffsetSec").value = "0";
+document.querySelectorAll(".btn-step").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const delta = Number(btn.dataset.delta) || 0;
+    const next = Math.round(Math.max(-5, Math.min(5, currentTimeOffsetSec + delta)) * 10) / 10;
+    currentTimeOffsetSec = next;
+    syncSliderLabels();
+    saveAndApply();
+  });
+});
+
+$("timeOffsetVal").addEventListener("click", () => {
+  currentTimeOffsetSec = 0;
   syncSliderLabels();
-  renderLivePreview();
   saveAndApply();
 });
 

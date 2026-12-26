@@ -16,43 +16,47 @@
       bgOpacity: 0,
       zhColor: "#FFFFFF",
       srcColor: "#E2E8F0",
-      srcOpacity: 88,
-      strokeWidth: 2,
-      fontWeight: 700,
-      lineGap: 4,
+      srcOpacity: 82,
+      strokeWidth: 1.0,
+      fontWeight: 600,
+      lineGap: 8,
+      letterSpacing: 1.5,
       maxWidthPct: 76,
     },
     classic: {
       label: "经典黄字",
       bgOpacity: 0,
-      zhColor: "#FFE875",
+      zhColor: "#FDE68A",
       srcColor: "#F1F5F9",
-      srcOpacity: 90,
-      strokeWidth: 2.5,
-      fontWeight: 700,
-      lineGap: 4,
+      srcOpacity: 84,
+      strokeWidth: 1.2,
+      fontWeight: 600,
+      lineGap: 8,
+      letterSpacing: 1.5,
       maxWidthPct: 76,
     },
     glass: {
-      label: "极简毛玻璃",
-      bgOpacity: 48,
+      label: "毛玻璃胶囊",
+      bgOpacity: 44,
       zhColor: "#FFFFFF",
       srcColor: "#DCE6F5",
-      srcOpacity: 88,
-      strokeWidth: 1,
-      fontWeight: 700,
-      lineGap: 4,
+      srcOpacity: 82,
+      strokeWidth: 0,
+      fontWeight: 600,
+      lineGap: 8,
+      letterSpacing: 1.2,
       maxWidthPct: 78,
     },
     box: {
-      label: "深色底框",
-      bgOpacity: 76,
+      label: "Netflix黑底",
+      bgOpacity: 74,
       zhColor: "#FFFFFF",
       srcColor: "#DCE6F5",
-      srcOpacity: 90,
-      strokeWidth: 0.5,
-      fontWeight: 700,
-      lineGap: 4,
+      srcOpacity: 85,
+      strokeWidth: 0,
+      fontWeight: 600,
+      lineGap: 8,
+      letterSpacing: 1.2,
       maxWidthPct: 80,
     },
   };
@@ -72,16 +76,17 @@
     sourceOnTop: true,
     hideNativeSubtitles: true,
     stylePreset: "cinema",
-    zhFontSize: 30,
-    srcFontSize: 17,
+    zhFontSize: 28,
+    srcFontSize: 15,
     zhColor: "#FFFFFF",
     srcColor: "#E2E8F0",
-    srcOpacity: 88,
-    strokeWidth: 2,
-    lineGap: 4,
+    srcOpacity: 82,
+    strokeWidth: 1.0,
+    lineGap: 8,
+    letterSpacing: 1.5,
     maxWidthPct: 76,
-    fontWeight: 700,
-    bottomOffsetPct: 7,
+    fontWeight: 600,
+    bottomOffsetPct: 4,
     bgOpacity: 0,
     timeOffsetSec: 0,
   };
@@ -145,6 +150,8 @@
     toastEl: null,
     toastTimer: null,
     linesEl: null,
+    slotTopEl: null,
+    slotBottomEl: null,
     suppressClickUntil: 0,
     domLastText: "",
     domHistory: [],
@@ -614,16 +621,22 @@
     state.stopLiveBtn.style.display = state.liveAudioActive ? "inline-flex" : "none";
   }
 
+  function numSetting(val, fallback, min, max) {
+    if (val == null || val === "") return fallback;
+    const n = Number(val);
+    return Number.isFinite(n) ? clamp(min, max, n) : fallback;
+  }
+
   function handleQuickAction(act) {
     if (act === "font-down") {
-      const next = clamp(16, 56, (Number(state.settings.zhFontSize) || 30) - 2);
+      const next = clamp(16, 56, numSetting(state.settings.zhFontSize, 28, 16, 56) - 2);
       persistSettingPatch({ zhFontSize: next });
       showToast(`中文字号 ${next}px`);
       renderOverlay();
       return;
     }
     if (act === "font-up") {
-      const next = clamp(16, 56, (Number(state.settings.zhFontSize) || 30) + 2);
+      const next = clamp(16, 56, numSetting(state.settings.zhFontSize, 28, 16, 56) + 2);
       persistSettingPatch({ zhFontSize: next });
       showToast(`中文字号 ${next}px`);
       renderOverlay();
@@ -642,6 +655,7 @@
         strokeWidth: preset.strokeWidth,
         fontWeight: preset.fontWeight,
         lineGap: preset.lineGap,
+        letterSpacing: preset.letterSpacing,
         maxWidthPct: preset.maxWidthPct,
       };
       persistSettingPatch(patch);
@@ -694,7 +708,11 @@
         font-family: "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
       }
       .ks-toast {
-        margin-bottom: 10px;
+        position: absolute;
+        bottom: calc(100% + 42px);
+        left: 50%;
+        transform: translateX(-50%);
+        white-space: nowrap;
         padding: 5px 14px;
         border-radius: 999px;
         background: rgba(14, 19, 30, 0.88);
@@ -703,11 +721,13 @@
         font-size: 12px;
         line-height: 1.4;
         opacity: 0;
+        pointer-events: none;
         transition: opacity 0.22s ease;
         box-shadow: 0 4px 16px rgba(0, 0, 0, 0.38);
       }
       .ks-toast.visible { opacity: 1; }
       .ks-interactive {
+        position: relative;
         display: none;
         flex-direction: column;
         align-items: center;
@@ -718,10 +738,14 @@
         display: flex;
       }
       .ks-hover-bar {
+        position: absolute;
+        bottom: calc(100% + 8px);
+        left: 50%;
+        transform: translateX(-50%) translateY(3px);
+        white-space: nowrap;
         display: flex;
         align-items: center;
         gap: 4px;
-        margin-bottom: 6px;
         padding: 4px 6px;
         border-radius: 999px;
         background: rgba(12, 16, 26, 0.78);
@@ -730,14 +754,13 @@
         border: 1px solid rgba(255, 255, 255, 0.16);
         box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
         opacity: 0;
-        transform: translateY(3px);
         transition: opacity 0.18s ease, transform 0.18s ease;
         pointer-events: none;
       }
       .ks-interactive:hover .ks-hover-bar,
       .ks-interactive.dragging .ks-hover-bar {
         opacity: 1;
-        transform: translateY(0);
+        transform: translateX(-50%) translateY(0);
         pointer-events: auto;
       }
       .ks-qbtn {
@@ -774,10 +797,10 @@
         flex-direction: column;
         align-items: center;
         width: 100%;
-        padding: 4px 10px;
+        padding: 2px 4px;
         border-radius: 10px;
         text-align: center;
-        white-space: pre-line;
+        background: transparent;
         cursor: ns-resize;
         user-select: none;
         border: 1px solid transparent;
@@ -786,19 +809,36 @@
       .ks-interactive.dragging .ks-box {
         border-color: rgba(56, 189, 248, 0.55);
       }
-      .ks-src {
+      .ks-slot-top {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: flex-end;
+        width: 100%;
+      }
+      .ks-slot-bottom {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: flex-start;
+        width: 100%;
+      }
+      .ks-line {
+        display: inline-block;
+        width: fit-content;
+        max-width: 100%;
+        overflow-wrap: break-word;
+        word-break: normal;
+        paint-order: stroke fill;
+        box-sizing: border-box;
+      }
+      .ks-src-line {
         font-family: "Yu Gothic UI", "Meiryo", "Segoe UI", "Microsoft YaHei UI", sans-serif;
         font-weight: 500;
-        line-height: 1.32;
-        paint-order: stroke fill;
-        text-wrap: balance;
-        letter-spacing: 0.2px;
+        line-height: 1.46;
       }
-      .ks-zh {
-        line-height: 1.32;
-        paint-order: stroke fill;
-        text-wrap: balance;
-        letter-spacing: 0.4px;
+      .ks-zh-line {
+        line-height: 1.50;
       }
     `;
 
@@ -886,9 +926,16 @@
       window.addEventListener("mouseup", onUp, true);
     });
 
+    const slotTop = document.createElement("div");
+    slotTop.className = "ks-slot-top";
+    const slotBottom = document.createElement("div");
+    slotBottom.className = "ks-slot-bottom";
+    box.appendChild(slotTop);
+    box.appendChild(slotBottom);
+
+    interactive.appendChild(toast);
     interactive.appendChild(hoverBar);
     interactive.appendChild(box);
-    wrap.appendChild(toast);
     wrap.appendChild(interactive);
 
     shadow.appendChild(style);
@@ -899,6 +946,8 @@
     state.interactiveEl = interactive;
     state.hoverBarEl = hoverBar;
     state.linesEl = box;
+    state.slotTopEl = slotTop;
+    state.slotBottomEl = slotBottom;
     state.toastEl = toast;
     updateHoverLiveStopButton();
 
@@ -949,32 +998,57 @@
     }, 3200);
   }
 
-  function applyBoxBackdrop(box, cfg) {
-    const bgOpacity = clamp(0, 95, Number(cfg.bgOpacity) || 0);
+  function styleLinePill(el, cfg) {
+    const bgOpacity = numSetting(cfg.bgOpacity, 0, 0, 95);
     if (bgOpacity <= 0) {
-      box.style.background = "transparent";
-      box.style.backdropFilter = "none";
-      box.style.webkitBackdropFilter = "none";
-      box.style.borderColor = "transparent";
-      box.style.boxShadow = "none";
-      box.style.padding = "4px 10px";
+      el.style.background = "transparent";
+      el.style.backdropFilter = "none";
+      el.style.webkitBackdropFilter = "none";
+      el.style.border = "none";
+      el.style.boxShadow = "none";
+      el.style.borderRadius = "0";
+      el.style.padding = "0 4px";
+      el.style.margin = "1px 0";
       return;
     }
     const alpha = bgOpacity / 100;
+    el.style.borderRadius = "7px";
+    el.style.padding = "3px 13px";
+    el.style.margin = "2px 0";
     if (cfg.stylePreset === "glass") {
-      box.style.background = `rgba(12, 16, 26, ${alpha.toFixed(2)})`;
-      box.style.backdropFilter = "blur(10px)";
-      box.style.webkitBackdropFilter = "blur(10px)";
-      box.style.borderColor = "rgba(255, 255, 255, 0.14)";
-      box.style.boxShadow = "0 6px 24px rgba(0, 0, 0, 0.32)";
-      box.style.padding = "7px 18px";
+      el.style.background = `rgba(12, 16, 26, ${alpha.toFixed(2)})`;
+      el.style.backdropFilter = "blur(12px)";
+      el.style.webkitBackdropFilter = "blur(12px)";
+      el.style.border = "1px solid rgba(255, 255, 255, 0.13)";
+      el.style.boxShadow = "0 4px 18px rgba(0, 0, 0, 0.28)";
     } else {
-      box.style.background = `rgba(10, 12, 18, ${alpha.toFixed(2)})`;
-      box.style.backdropFilter = "none";
-      box.style.webkitBackdropFilter = "none";
-      box.style.borderColor = "transparent";
-      box.style.boxShadow = "none";
-      box.style.padding = "7px 18px";
+      el.style.background = `rgba(10, 12, 18, ${alpha.toFixed(2)})`;
+      el.style.backdropFilter = "none";
+      el.style.webkitBackdropFilter = "none";
+      el.style.border = "none";
+      el.style.boxShadow = "none";
+    }
+  }
+
+  function appendLinesToSlot(slot, text, cls, size, opts, cfg) {
+    slot.textContent = "";
+    if (!text) return;
+    const rawLines = String(text).split("\n");
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i].trim();
+      if (!line) continue;
+      const el = document.createElement("div");
+      el.className = `ks-line ${cls}`;
+      el.style.fontSize = `${size}px`;
+      el.style.color = opts.color;
+      el.style.opacity = String(opts.opacity);
+      el.style.fontWeight = String(opts.weight);
+      el.style.letterSpacing = `${opts.letterSpacing}px`;
+      el.style.webkitTextStroke = opts.stroke;
+      el.style.textShadow = opts.shadow;
+      styleLinePill(el, cfg);
+      el.textContent = line;
+      slot.appendChild(el);
     }
   }
 
@@ -982,7 +1056,9 @@
     ensureOverlay();
     const interactive = state.interactiveEl;
     const box = state.linesEl;
-    if (!box || !interactive) return;
+    const slotTop = state.slotTopEl;
+    const slotBottom = state.slotBottomEl;
+    if (!box || !interactive || !slotTop || !slotBottom) return;
     positionOverlay();
 
     if (!state.settings.enabled || (isPreview() && state.captureMode !== "import")) {
@@ -996,12 +1072,21 @@
     let timelineZh = "";
 
     if (state.timeline.size > 0 && state.activeVideo) {
-      const active = state.timeline.getActiveCues(getEffectiveTime());
+      const active = state.timeline.getActiveCues(getEffectiveTime(), 2);
       if (active.length > 0) {
         timelineSrc = active.map((c) => c.text).join("\n");
-        const zhParts = active
-          .map((c) => (state.translated.has(c.id) ? state.translated.get(c.id) : ""))
-          .filter((t) => String(t).trim().length > 0);
+        const seenZh = new Set();
+        const zhParts = [];
+        for (let i = 0; i < active.length; i++) {
+          const id = active[i].id;
+          if (!state.translated.has(id)) continue;
+          const val = String(state.translated.get(id) || "").trim();
+          if (!val) continue;
+          const norm = val.replace(/\s+/g, " ").toLowerCase();
+          if (seenZh.has(norm)) continue;
+          seenZh.add(norm);
+          zhParts.push(val);
+        }
         timelineZh = zhParts.join("\n");
       }
     }
@@ -1032,6 +1117,7 @@
     const sig = [
       showSrc,
       showZh,
+      cfg.bilingual,
       cfg.stylePreset,
       cfg.sourceOnTop,
       cfg.zhFontSize,
@@ -1041,6 +1127,7 @@
       cfg.srcOpacity,
       cfg.strokeWidth,
       cfg.lineGap,
+      cfg.letterSpacing,
       cfg.maxWidthPct,
       cfg.fontWeight,
       cfg.bgOpacity,
@@ -1052,60 +1139,63 @@
 
     if (!showSrc && !showZh) {
       interactive.classList.remove("visible");
-      box.textContent = "";
+      slotTop.textContent = "";
+      slotBottom.textContent = "";
       return;
     }
 
-    const maxWidthPct = clamp(50, 94, Number(cfg.maxWidthPct) || 76);
-    interactive.style.maxWidth = `${maxWidthPct}%`;
+    const maxWidthPct = numSetting(cfg.maxWidthPct, 76, 50, 94);
+    interactive.style.width = `${maxWidthPct}%`;
 
-    const lineGapVal = Number(cfg.lineGap);
-    const lineGap = clamp(0, 16, cfg.lineGap != null && Number.isFinite(lineGapVal) ? lineGapVal : 4);
+    const lineGap = numSetting(cfg.lineGap, 8, 2, 20);
     box.style.gap = `${lineGap}px`;
-    applyBoxBackdrop(box, cfg);
-    box.textContent = "";
 
-    const strokeRaw = Number(cfg.strokeWidth);
-    const strokeW = clamp(0, 4, cfg.strokeWidth != null && Number.isFinite(strokeRaw) ? strokeRaw : 2);
-    const strokeRule =
-      strokeW > 0 ? `${(strokeW * 2).toFixed(1)}px rgba(0, 0, 0, 0.92)` : "0px transparent";
-    const shadowRule = "0 2px 6px rgba(0, 0, 0, 0.88), 0 0 12px rgba(0, 0, 0, 0.50)";
+    const zhSize = numSetting(cfg.zhFontSize, 28, 16, 56);
+    const srcSize = numSetting(cfg.srcFontSize, 15, 12, 36);
+    const strokeW = numSetting(cfg.strokeWidth, 1.0, 0, 3);
+    const letterSpacing = numSetting(cfg.letterSpacing, 1.5, 0, 4);
+    const bgOpacity = numSetting(cfg.bgOpacity, 0, 0, 95);
 
-    const makeLine = (cls, text, size, opts) => {
-      const el = document.createElement("div");
-      el.className = cls;
-      el.style.fontSize = `${size}px`;
-      el.style.color = opts.color;
-      el.style.opacity = String(opts.opacity);
-      el.style.fontWeight = String(opts.weight);
-      el.style.webkitTextStroke = strokeRule;
-      el.style.textShadow = shadowRule;
-      el.textContent = text;
-      return el;
+    const zhOpts = {
+      color: cfg.zhColor || "#FFFFFF",
+      opacity: 1,
+      weight: numSetting(cfg.fontWeight, 600, 400, 800),
+      letterSpacing: letterSpacing.toFixed(1),
+      stroke: strokeW > 0 ? `${strokeW.toFixed(1)}px rgba(0, 0, 0, 0.90)` : "0px transparent",
+      shadow:
+        "0 1px 2px rgba(0, 0, 0, 0.96), 0 2px 8px rgba(0, 0, 0, 0.86), 0 0 18px rgba(0, 0, 0, 0.50)",
+    };
+    const srcOpts = {
+      color: cfg.srcColor || "#E2E8F0",
+      opacity: numSetting(cfg.srcOpacity, 82, 40, 100) / 100,
+      weight: 500,
+      letterSpacing: (letterSpacing * 0.45).toFixed(1),
+      stroke:
+        strokeW > 0 ? `${(strokeW * 0.65).toFixed(1)}px rgba(0, 0, 0, 0.85)` : "0px transparent",
+      shadow: "0 1px 2px rgba(0, 0, 0, 0.94), 0 2px 6px rgba(0, 0, 0, 0.78)",
     };
 
-    const zhEl = showZh
-      ? makeLine("ks-zh", zhText, clamp(16, 56, Number(cfg.zhFontSize) || 30), {
-          color: cfg.zhColor || "#FFFFFF",
-          opacity: 1,
-          weight: Number(cfg.fontWeight) || 700,
-        })
-      : null;
-    const srcEl = showSrc
-      ? makeLine("ks-src", srcText, clamp(12, 36, Number(cfg.srcFontSize) || 17), {
-          color: cfg.srcColor || "#E2E8F0",
-          opacity: clamp(40, 100, Number(cfg.srcOpacity) || 88) / 100,
-          weight: 500,
-        })
-      : null;
+    // Fixed-seam dual-slot anchor: bottom slot reserves 2 lines so Line 1 NEVER jumps.
+    const bottomIsZh = Boolean(cfg.sourceOnTop) || !Boolean(cfg.bilingual);
+    const bottomFontPx = bottomIsZh ? zhSize : srcSize;
+    const bottomLineRatio = bottomIsZh ? 1.5 : 1.46;
+    const pillPadPx = bgOpacity > 0 ? 10 : 2;
+    slotBottom.style.minHeight = `${Math.ceil((bottomFontPx * bottomLineRatio + pillPadPx) * 2)}px`;
 
-    if (cfg.sourceOnTop) {
-      if (srcEl) box.appendChild(srcEl);
-      if (zhEl) box.appendChild(zhEl);
+    if (!cfg.bilingual) {
+      slotTop.style.display = "none";
+      slotTop.textContent = "";
+      appendLinesToSlot(slotBottom, showZh ? zhText : "", "ks-zh-line", zhSize, zhOpts, cfg);
+    } else if (cfg.sourceOnTop) {
+      slotTop.style.display = "flex";
+      appendLinesToSlot(slotTop, showSrc ? srcText : "", "ks-src-line", srcSize, srcOpts, cfg);
+      appendLinesToSlot(slotBottom, showZh ? zhText : "", "ks-zh-line", zhSize, zhOpts, cfg);
     } else {
-      if (zhEl) box.appendChild(zhEl);
-      if (srcEl) box.appendChild(srcEl);
+      slotTop.style.display = "flex";
+      appendLinesToSlot(slotTop, showZh ? zhText : "", "ks-zh-line", zhSize, zhOpts, cfg);
+      appendLinesToSlot(slotBottom, showSrc ? srcText : "", "ks-src-line", srcSize, srcOpts, cfg);
     }
+
     interactive.classList.add("visible");
   }
 

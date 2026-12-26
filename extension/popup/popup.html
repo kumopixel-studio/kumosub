@@ -55,8 +55,8 @@
           <div class="preset-grid" id="presetGrid">
             <button type="button" class="preset-btn" data-preset="cinema">影院描边</button>
             <button type="button" class="preset-btn" data-preset="classic">经典黄字</button>
-            <button type="button" class="preset-btn" data-preset="glass">极简毛玻璃</button>
-            <button type="button" class="preset-btn" data-preset="box">深色底框</button>
+            <button type="button" class="preset-btn" data-preset="glass">毛玻璃胶囊</button>
+            <button type="button" class="preset-btn" data-preset="box">Netflix黑底</button>
           </div>
 
           <div class="checks">
@@ -75,31 +75,35 @@
               <input type="color" id="zhColor" value="#FFFFFF" title="自定义字幕颜色" />
             </div>
             <label class="mini-range">
-              <span>原文透明 <strong id="srcOpacityVal">88</strong>%</span>
-              <input type="range" id="srcOpacity" min="40" max="100" value="88" />
+              <span>原文透明 <strong id="srcOpacityVal">82</strong>%</span>
+              <input type="range" id="srcOpacity" min="40" max="100" value="82" />
             </label>
           </div>
 
           <div class="sliders-grid">
             <label class="slider-item">
-              <span>中文字号 <strong id="zhFontVal">30</strong>px</span>
-              <input type="range" id="zhFontSize" min="16" max="56" value="30" />
+              <span>中文字号 <strong id="zhFontVal">28</strong>px</span>
+              <input type="range" id="zhFontSize" min="16" max="56" value="28" />
             </label>
             <label class="slider-item">
-              <span>原文字号 <strong id="srcFontVal">17</strong>px</span>
-              <input type="range" id="srcFontSize" min="12" max="36" value="17" />
+              <span>原文字号 <strong id="srcFontVal">15</strong>px</span>
+              <input type="range" id="srcFontSize" min="12" max="36" value="15" />
             </label>
             <label class="slider-item">
-              <span>描边粗细 <strong id="strokeVal">2</strong>px</span>
-              <input type="range" id="strokeWidth" min="0" max="4" step="0.5" value="2" />
+              <span>描边粗细 <strong id="strokeVal">1.0</strong>px</span>
+              <input type="range" id="strokeWidth" min="0" max="3" step="0.2" value="1" />
             </label>
             <label class="slider-item">
-              <span>行间距 <strong id="lineGapVal">4</strong>px</span>
-              <input type="range" id="lineGap" min="0" max="16" value="4" />
+              <span>字间距 <strong id="letterSpacingVal">1.5</strong>px</span>
+              <input type="range" id="letterSpacing" min="0" max="4" step="0.5" value="1.5" />
             </label>
             <label class="slider-item">
-              <span>底部位置 <strong id="bottomOffsetVal">7</strong>%</span>
-              <input type="range" id="bottomOffsetPct" min="1" max="45" value="7" />
+              <span>行间距 <strong id="lineGapVal">8</strong>px</span>
+              <input type="range" id="lineGap" min="2" max="20" value="8" />
+            </label>
+            <label class="slider-item">
+              <span>底部位置 <strong id="bottomOffsetVal">4</strong>%</span>
+              <input type="range" id="bottomOffsetPct" min="1" max="45" value="4" />
             </label>
             <label class="slider-item">
               <span>字幕宽度 <strong id="maxWidthVal">76</strong>%</span>
@@ -109,13 +113,17 @@
               <span>背景透明 <strong id="bgOpacityVal">0</strong>%</span>
               <input type="range" id="bgOpacity" min="0" max="95" value="0" />
             </label>
-            <label class="slider-item">
-              <span>
-                时间偏移
-                <strong id="timeOffsetVal" class="reset-chip" title="点击归零">0.0s</strong>
-              </span>
-              <input type="range" id="timeOffsetSec" min="-5" max="5" step="0.1" value="0" />
-            </label>
+          </div>
+
+          <div class="offset-row">
+            <span class="offset-label">时间偏移</span>
+            <div class="offset-steps">
+              <button type="button" class="btn-step" data-delta="-0.5">-0.5s</button>
+              <button type="button" class="btn-step" data-delta="-0.1">-0.1s</button>
+              <button type="button" class="offset-val" id="timeOffsetVal" title="点击归零">0.0s</button>
+              <button type="button" class="btn-step" data-delta="0.1">+0.1s</button>
+              <button type="button" class="btn-step" data-delta="0.5">+0.5s</button>
+            </div>
           </div>
 
           <div class="tip-line">提示：全屏看剧时可直接悬停字幕调字号/风格，上下拖动调位置</div>

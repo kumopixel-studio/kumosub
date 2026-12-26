@@ -2,6 +2,21 @@
 
 All notable changes to KumoSub are documented in this file.
 
+## [1.2.1] - 2026-12-26
+
+### Fixed
+- **Zero Vertical Jumping Between 1-Line and Multi-Line Subtitles**:
+  - Replaced single bottom-aligned flex stack with a **Fixed-Seam Dual-Slot Anchor** (`.ks-slot-top` anchored above the seam, `.ks-slot-bottom` reserving a stable 2-line height below the seam so Line 1 never bounces up or down when lines wrap or translations arrive).
+  - Took `.ks-toast` and `.ks-hover-bar` out of normal flex flow (`position: absolute`) and removed `text-wrap: balance` premature line splits.
+- **Eliminated Subtitle Crowding, Outline Clumping & Duplicate Piling**:
+  - Merged consecutive same-timestamp TTML `<p>` nodes (`±0.05s`) and dropped shadow duplicates in `parsers.js`.
+  - Added fuzzy near-duplicate filtering (`±0.8s`) in `TimelineStore.addCues` and capped simultaneous active cues to max `2` in `content.js` (plus identical Chinese translation deduplication).
+  - Removed the `×2` CSS stroke multiplier; switched to thin proportional outer stroke (`1.0px` Chinese / `0.65px` original), layered soft cinema drop shadows, airy `line-height` (`1.50` / `1.46`), `font-weight: 600`, `letter-spacing: 1.5px`, and snug per-line rounded pills when backdrop is enabled (`毛玻璃胶囊` / `Netflix黑底`).
+
+### Changed
+- Added **字间距** slider (`0–4px`) and replaced the time-offset range slider with precise `±0.5s / ±0.1s` stepper buttons (click value to reset) in the popup.
+- Refreshed `extension-player.png` and `extension-popup.png`.
+
 ## [1.2.0] - 2026-12-26
 
 ### Added

@@ -481,6 +481,60 @@ button:hover {
   text-decoration: underline dotted;
 }
 
+.offset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.offset-label {
+  font-size: 10.5px;
+  color: #b9c7df;
+}
+
+.offset-steps {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-step {
+  padding: 2px 7px;
+  font-size: 10.5px;
+  border-radius: 5px;
+  background: #121722;
+  border: 1px solid #2d374e;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.btn-step:hover {
+  border-color: #38bdf8;
+  color: #fff;
+}
+
+.offset-val {
+  min-width: 44px;
+  padding: 2px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-line {
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  paint-order: stroke fill;
+  box-sizing: border-box;
+}
+
 .tip-line {
   font-size: 10px;
   color: #8294b4;

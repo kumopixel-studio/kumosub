@@ -139,6 +139,10 @@
     return m ? m[1] : null;
   }
 
+  function normalizeCueText(text) {
+    return String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
+  }
+
   function parseTTML(xmlText) {
     const raw = String(xmlText || "");
     const tickRateMatch = raw.match(/\bttp:tickRate\s*=\s*["'](\d+(?:\.\d+)?)["']/i);
@@ -146,7 +150,7 @@
     const tickRate = tickRateMatch ? parseFloat(tickRateMatch[1]) : 10000000;
     const frameRate = frameRateMatch ? parseFloat(frameRateMatch[1]) : 30;
 
-    const cues = [];
+    const rawCues = [];
     const pRegex = /<(?:\w+:)?p\b([^>]*)>([\s\S]*?)<\/(?:\w+:)?p>/gi;
     let match;
     while ((match = pRegex.exec(raw)) !== null) {
@@ -165,7 +169,37 @@
       if (Number.isNaN(start) || Number.isNaN(end) || end <= start) continue;
       const text = stripRubyAndTags(inner);
       if (!text) continue;
-      cues.push({ start, end, text });
+      rawCues.push({ start, end, text });
+    }
+
+    // Merge consecutive same-timestamp TTML <p> elements (e.g. shadow duplicates or split lines).
+    const cues = [];
+    for (let i = 0; i < rawCues.length; i++) {
+      const cur = rawCues[i];
+      const prev = cues.length > 0 ? cues[cues.length - 1] : null;
+      if (
+        prev &&
+        Math.abs(prev.start - cur.start) <= 0.05 &&
+        Math.abs(prev.end - cur.end) <= 0.05
+      ) {
+        if (normalizeCueText(prev.text) === normalizeCueText(cur.text)) {
+          continue;
+        }
+        const existingLines = prev.text.split("\n");
+        const seen = new Set(existingLines.map(normalizeCueText));
+        const incomingLines = cur.text.split("\n");
+        for (let j = 0; j < incomingLines.length && existingLines.length < 3; j++) {
+          const line = incomingLines[j].trim();
+          const norm = normalizeCueText(line);
+          if (line && !seen.has(norm)) {
+            seen.add(norm);
+            existingLines.push(line);
+          }
+        }
+        prev.text = existingLines.join("\n");
+        continue;
+      }
+      cues.push(cur);
     }
     return cues;
   }
@@ -336,8 +370,23 @@
         const start = Number(c.start);
         const end = Number(c.end);
         if (!text || Number.isNaN(start) || Number.isNaN(end) || end <= start) continue;
-        const key = Math.round(start * 10) + "|" + text;
+        const norm = normalizeCueText(text);
+        const key = Math.round(start * 10) + "|" + norm;
         if (this._seenKeys.has(key)) continue;
+
+        // Fuzzy deduplication for shifted duplicate cues with identical text.
+        let isNearDup = false;
+        for (let j = 0; j < this._cues.length; j++) {
+          const ex = this._cues[j];
+          if (normalizeCueText(ex.text) !== norm) continue;
+          const overlaps = start < ex.end && end > ex.start;
+          if (overlaps || Math.abs(ex.start - start) <= 0.8) {
+            isNearDup = true;
+            break;
+          }
+        }
+        if (isNearDup) continue;
+
         this._seenKeys.add(key);
         this._cues.push({
           id: this._nextId++,
@@ -356,15 +405,24 @@
       return added;
     }
 
-    getActiveCues(timeSec) {
+    getActiveCues(timeSec, maxCues) {
       if (this._cues.length === 0 || Number.isNaN(timeSec)) return [];
       const active = [];
+      const seen = new Set();
       for (let i = 0; i < this._cues.length; i++) {
         const c = this._cues[i];
         if (c.start > timeSec) break;
         if (c.end > timeSec) {
+          const norm = normalizeCueText(c.text);
+          if (seen.has(norm)) continue;
+          seen.add(norm);
           active.push(c);
         }
+      }
+      const cap = Number(maxCues);
+      if (cap > 0 && active.length > cap) {
+        // Keep the `cap` most recently started cues in chronological order.
+        return active.slice(-cap);
       }
       return active;
     }

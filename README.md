@@ -9,7 +9,7 @@
 **0 延迟追剧双语字幕工具套件 · 浏览器插件（Manifest V3）+ Windows 桌面悬浮窗 + 本地视频一键生成 SRT**
 
 [![CI](https://github.com/kumopixel-studio/kumosub/actions/workflows/ci.yml/badge.svg)](https://github.com/kumopixel-studio/kumosub/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-v1.2.0-18B8C9?style=flat-square)](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.2.0)
+[![Version](https://img.shields.io/badge/version-v1.2.1-18B8C9?style=flat-square)](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.2.1)
 [![Extension](https://img.shields.io/badge/Chrome%20%2F%20Edge-Manifest%20V3-2D5BFF?style=flat-square)](extension/)
 [![Desktop](https://img.shields.io/badge/Windows-Python%203.12%20%2B%20PySide6-3B82F6?style=flat-square)](src/kumosub/)
 [![License](https://img.shields.io/badge/license-MIT-3AD17F?style=flat-square)](LICENSE)
@@ -40,7 +40,7 @@ KumoSub 包含三大核心能力，覆盖追剧、生肉视频与实时直播场
 <table>
   <tr>
     <td align="center" width="38%">
-      <img src="assets/screenshots/extension-popup.png" alt="KumoSub Extension Popup v1.2.0" width="315" /><br />
+      <img src="assets/screenshots/extension-popup.png" alt="KumoSub Extension Popup v1.2.1" width="315" /><br />
       <sub>Chrome / Edge 双 Tab 弹窗（影院描边预设、实时预览、🎙️ 实时听译）</sub>
     </td>
     <td align="center" width="62%">
@@ -72,7 +72,8 @@ KumoSub 包含三大核心能力，覆盖追剧、生肉视频与实时直播场
 ### 核心特性
 
 - **Netflix 智能防误触 + 3 分钟限窗预译**：自动跳过 Netflix `/browse`、`/title/...` 预览页及悬停卡片，仅在 `/watch/` 正片真正播放后才开始预译，且每次最多预译前方 3 分钟（拖动进度条立即切窗翻译），告别预览偷跑 Token。
-- **影院级字幕排版 & 实时可调**：默认采用无底框外描边（`paint-order: stroke fill` + 柔和阴影 + 均衡换行）；内置 **影院描边 / 经典黄字 / 极简毛玻璃 / 深色底框** 四档预设，弹窗内提供**实时预览**与全参数滑块（字号、描边、行距、透明度、颜色、宽度、底部位置与 ±5s 时间偏移）；**全屏看剧时直接悬停字幕可调字号/样式，上下拖动可调位置**。
+- **影院级字幕排版 & 不乱跳固定基线**：采用**双槽固定接缝布局**（底部主字幕槽预留稳定 2 行高度，单行/双行切换与译文抵达时第一行绝不上下乱跳）；细外描边（无粗黑边粘连）+ 多层柔和阴影 + 宽松行距与字间距 + 逐行贴合胶囊底框。内置 **影院描边 / 经典黄字 / 毛玻璃胶囊 / Netflix黑底** 四档预设，弹窗实时预览全参数（含字间距与 `±0.1s / ±0.5s` 偏移微调）；**全屏看剧悬停调字号/样式、上下拖动调位置**。
+- **TTML 智能合并与防堆叠去重**：自动合并同时间戳 `<p>` 节点并剔除阴影重复句，模糊去重 `±0.8s` 重复对白，同屏最多同时显示 2 条，告别字堆在一起。
 - **可选标签页音频「🎙️ 实时听译」**：增强 `nflxvideo.net` 文本字幕探测；遇到纯音频无字幕或 `[speaking Japanese]` 等未收录外语对白片段时，手动点击弹窗按钮即可捕获当前标签页音频（保持正常播放），直连 OpenAI Realtime API 实时补上中文字幕。
 - **三层字幕捕获 + 本地挂载**：无感拦截 WebVTT、Netflix TTML/XML（支持 `ttp:tickRate` 与振假名 `<rt>` / `tts:ruby="text"` 剥离）、YouTube `json3`、Bilibili BCC JSON 与分段 HLS 字幕；支持导入本地 `.srt` / `.vtt` 与一键导出双语 `.srt`。
 - **IndexedDB 持久化缓存（`kumosub_cache_v1`）**：内存 LRU + 本地 IndexedDB（上限 50,000 句），二刷/刷新零重复扣费；弹窗实时显示本集 **Token 用量、预估费用（USD/CNY）与缓存命中数**，支持一键「清缓存」。
@@ -80,7 +81,7 @@ KumoSub 包含三大核心能力，覆盖追剧、生肉视频与实时直播场
 
 ### 安装方式（无需打包 / 无需 `npm install`）
 
-- **方式 A（推荐）**：前往 [GitHub Releases v1.2.0](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.2.0) 下载 `kumosub-extension-v1.2.0.zip` 并解压。
+- **方式 A（推荐）**：前往 [GitHub Releases v1.2.1](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.2.1) 下载 `kumosub-extension-v1.2.1.zip` 并解压。
 - **方式 B**：克隆本仓库，直接使用 `extension/` 目录。
 
 然后：
@@ -140,7 +141,7 @@ assets/
 ├── banner.png / logo.png
 ├── store/                       # Chrome Web Store 宣传图 (1280×800 / 440×280)
 └── screenshots/                 # 插件与桌面端高分截图
-extension/                       # Chrome / Edge MV3 零构建插件 (v1.2.0)
+extension/                       # Chrome / Edge MV3 零构建插件 (v1.2.1)
 ├── background/
 │   ├── cache_db.js              # IndexedDB 持久化缓存 (50,000 条 + 内存回退)
 │   ├── translator_core.js       # 多服务商/样式预设、费用估算与 Realtime 辅助
@@ -149,7 +150,7 @@ extension/                       # Chrome / Edge MV3 零构建插件 (v1.2.0)
 ├── content/                     # 预览守卫、Netflix TTML 探测、影院级叠层与悬停/拖拽微调
 ├── popup/                       # 双 Tab 弹窗（字幕样式实时预览 / 模型配置 / 实时听译）
 └── tests/parsers.test.mjs       # Node 内置测试
-src/kumosub/                     # Windows PySide6 桌面端 + 本地视频转 SRT (v1.2.0)
+src/kumosub/                     # Windows PySide6 桌面端 + 本地视频转 SRT (v1.2.1)
 ├── providers.py                 # 服务商预设与 Token / 音频费用估算
 ├── offline_srt.py               # ffmpeg 分片、说话人转写与批量精译
 ├── cli_srt.py                   # kumosub-srt CLI

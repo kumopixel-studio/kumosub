@@ -1,6 +1,6 @@
 [project]
 name = "kumosub"
-version = "1.2.0"
+version = "1.2.1"
 description = "Windows real-time bilingual subtitle overlay powered by OpenAI Realtime Transcription and context-aware translation."
 readme = "README.md"
 license = { text = "MIT" }

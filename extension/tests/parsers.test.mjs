@@ -429,7 +429,13 @@ test("TimelineStore.pickNextBatch honors 3-minute lookAheadSec and seek", () => 
 test("STYLE_PRESETS and Realtime helpers produce valid GA session config", () => {
   assert.deepEqual(Object.keys(STYLE_PRESETS), ["cinema", "classic", "glass", "box"]);
   assert.equal(STYLE_PRESETS.cinema.bgOpacity, 0);
-  assert.equal(STYLE_PRESETS.classic.zhColor, "#FFE875");
+  assert.equal(STYLE_PRESETS.cinema.fontWeight, 600);
+  assert.equal(STYLE_PRESETS.cinema.letterSpacing, 1.5);
+  assert.ok(STYLE_PRESETS.cinema.strokeWidth <= 1.2);
+  assert.ok(STYLE_PRESETS.classic.strokeWidth <= 1.2);
+  assert.equal(STYLE_PRESETS.glass.strokeWidth, 0);
+  assert.equal(STYLE_PRESETS.box.strokeWidth, 0);
+  assert.equal(STYLE_PRESETS.classic.zhColor, "#FDE68A");
 
   assert.equal(
     buildRealtimeWsUrl("https://api.openai.com/v1/", "gpt-realtime-2.1-mini"),
@@ -454,4 +460,41 @@ test("STYLE_PRESETS and Realtime helpers produce valid GA session config", () =>
     realtimeModel: "gpt-realtime-2.1-mini",
   });
   assert.equal(jaCfg.session.audio.input.transcription.language, "ja");
+});
+
+test("parseTTML merges same-timestamp lines and drops shadow duplicates", () => {
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" ttp:tickRate="10000000">
+  <body><div>
+    <p begin="10000000t" end="30000000t">大丈夫？</p>
+    <p begin="10200000t" end="30200000t">大丈夫？</p>
+    <p begin="40000000t" end="60000000t">- 行くよ</p>
+    <p begin="40100000t" end="60100000t">- 待ってよ</p>
+  </div></body>
+</tt>`;
+  const cues = parseTTML(xml);
+  assert.equal(cues.length, 2);
+  assert.equal(cues[0].text, "大丈夫？");
+  assert.equal(cues[1].text, "- 行くよ\n- 待ってよ");
+});
+
+test("TimelineStore fuzzy-deduplicates and caps getActiveCues(t, 2)", () => {
+  const store = new TimelineStore();
+  const added = store.addCues([
+    { start: 1.0, end: 5.0, text: "line A" },
+    { start: 1.4, end: 5.4, text: "  LINE   A  " }, // fuzzy duplicate within overlap / 0.8s
+    { start: 2.0, end: 6.0, text: "line B" },
+    { start: 3.0, end: 7.0, text: "line C" },
+  ]);
+  assert.equal(added, 3);
+  assert.equal(store.size, 3);
+
+  // Unbounded keeps all 3 distinct overlapping cues
+  assert.equal(store.getActiveCues(3.5).length, 3);
+  // Capped at 2 keeps the 2 most recently started cues in chronological order
+  const capped = store.getActiveCues(3.5, 2);
+  assert.deepEqual(
+    capped.map((c) => c.text),
+    ["line B", "line C"]
+  );
 });
