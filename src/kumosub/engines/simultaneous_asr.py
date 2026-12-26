@@ -187,30 +187,31 @@ class SimultaneousTranslator:
         self._pending_audio.clear()
 
     async def append_audio(self, pcm24k: bytes) -> None:
-        """Buffer incoming 24kHz PCM16 bytes and send exact 200ms frames."""
-        if not self._running or not pcm24k:
+        """Buffer incoming 24kHz PCM16 bytes and send exact 200ms frames.
+
+        Drops audio while disconnected so reconnect never replays stale bursts.
+        """
+        if not self._running or not pcm24k or not self.is_connected:
             return
         self._pending_audio.extend(pcm24k)
         await self._drain_complete_frames()
 
     async def append_silence_if_idle(self) -> None:
-        """Send a 200ms silence frame when no real audio arrived.
+        """Pad exact deficit to 200ms with silence when no real audio arrived.
 
         Per OpenAI spec, translation sessions must keep receiving silence so
         model time stays aligned with real pauses instead of merging scenes.
         """
         if not self._running or not self.is_connected:
             return
-        if len(self._pending_audio) < TRANSLATION_FRAME_BYTES:
-            self._pending_audio.extend(_SILENCE_FRAME_200MS)
+        deficit = TRANSLATION_FRAME_BYTES - len(self._pending_audio)
+        if deficit > 0:
+            self._pending_audio.extend(_SILENCE_FRAME_200MS[:deficit])
         await self._drain_complete_frames()
 
     async def _drain_complete_frames(self) -> None:
         if not self.is_connected:
-            # Cap offline buffer to 1.6s so reconnect never replays stale bursts.
-            max_offline = TRANSLATION_FRAME_BYTES * 8
-            if len(self._pending_audio) > max_offline:
-                del self._pending_audio[:-max_offline]
+            self._pending_audio.clear()
             return
 
         while len(self._pending_audio) >= TRANSLATION_FRAME_BYTES:
@@ -289,8 +290,9 @@ class SimultaneousTranslator:
                                 build_translation_session_update(self._config)
                             )
                         elif etype == "session.updated":
+                            self._pending_audio.clear()
                             self._connected_event.set()
-                            self._on_status("已连接 · 同声传译逐字实时")
+                            self._on_status("已连接 · 纯速记同传")
                             logger.info("Simultaneous translation session ready.")
                         elif etype == "session.input_transcript.delta":
                             delta = str(event.get("delta", ""))

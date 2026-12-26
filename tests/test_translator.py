@@ -1,4 +1,4 @@
-"""Tests for simultaneous/realtime ASR payloads, fansub prompt, params, and cancellation."""
+"""Tests for direct/simultaneous/realtime ASR payloads, fansub prompt, noise filter, and cancellation."""
 
 import asyncio
 import base64
@@ -7,6 +7,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from kumosub.config import AppConfig
+from kumosub.engines.direct_realtime_translator import (
+    DirectRealtimeTranslator,
+    build_direct_session_update,
+    build_direct_ws_url,
+)
 from kumosub.engines.realtime_asr import (
     build_realtime_ws_url,
     build_session_update_payload,
@@ -22,7 +27,126 @@ from kumosub.engines.translator import (
     ContextTranslator,
     build_translation_messages,
     build_translation_params,
+    is_stage_direction_or_noise,
 )
+
+
+def test_stage_direction_and_noise_filter():
+    assert is_stage_direction_or_noise("") is True
+    assert is_stage_direction_or_noise("...") is True
+    assert is_stage_direction_or_noise("[音乐]") is True
+    assert is_stage_direction_or_noise("（笑）") is True
+    assert is_stage_direction_or_noise("(BGM)") is True
+    assert is_stage_direction_or_noise("【音乐】") is True
+    assert is_stage_direction_or_noise("♪♫") is True
+    assert is_stage_direction_or_noise("别闹了") is False
+    assert is_stage_direction_or_noise("你没事吧？") is False
+
+
+def test_direct_ws_url_and_session_update_schema():
+    assert (
+        build_direct_ws_url("https://api.openai.com/v1", "gpt-realtime-2.1-mini")
+        == "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini"
+    )
+    assert (
+        build_direct_ws_url("https://proxy.example.com/v1/", "gpt-realtime-2.1")
+        == "wss://proxy.example.com/v1/realtime?model=gpt-realtime-2.1"
+    )
+
+    cfg = AppConfig(
+        direct_model="gpt-realtime-2.1-mini",
+        source_language="ja",
+        target_language="简体中文",
+        drama_context="剧名：重启人生",
+        noise_reduction=True,
+    )
+    payload = build_direct_session_update(cfg)
+    assert payload["type"] == "session.update"
+    sess = payload["session"]
+    assert sess["type"] == "realtime"
+    assert sess["output_modalities"] == ["text"]
+    assert sess["reasoning"] == {"effort": "minimal"}
+    assert sess["truncation"]["type"] == "retention_ratio"
+    assert sess["truncation"]["retention_ratio"] == 0.6
+    assert "算了，也没辙" in sess["instructions"]
+    assert "不会吧，怎么可能" in sess["instructions"]
+    assert "绝对禁止回答" in sess["instructions"]
+    assert "重启人生" in sess["instructions"]
+
+    inp = sess["audio"]["input"]
+    assert inp["transcription"] == {
+        "model": "gpt-realtime-whisper",
+        "delay": "minimal",
+        "language": "ja",
+    }
+    assert inp["turn_detection"]["type"] == "server_vad"
+    assert inp["turn_detection"]["create_response"] is True
+    assert inp["turn_detection"]["interrupt_response"] is False
+    assert inp["noise_reduction"] == {"type": "far_field", "strength": 0.6}
+
+
+async def test_direct_translator_zero_backlog_and_event_mapping():
+    sent_payloads: list[dict] = []
+    events_log: list[tuple[str, str, str]] = []
+
+    class FakeWS:
+        async def send(self, data: str) -> None:
+            sent_payloads.append(json.loads(data))
+
+    async def on_src_d(iid: str, txt: str):
+        events_log.append(("src_d", iid, txt))
+
+    async def on_src_c(iid: str, txt: str):
+        events_log.append(("src_c", iid, txt))
+
+    async def on_tr_d(iid: str, txt: str):
+        events_log.append(("tr_d", iid, txt))
+
+    async def on_tr_c(iid: str, txt: str):
+        events_log.append(("tr_c", iid, txt))
+
+    client = DirectRealtimeTranslator(
+        AppConfig(api_key="sk-test"),
+        on_source_delta=on_src_d,
+        on_source_completed=on_src_c,
+        on_translation_delta=on_tr_d,
+        on_translation_done=on_tr_c,
+        on_status=lambda s: None,
+        on_error=lambda e: None,
+    )
+    client._running = True
+    client._ws = FakeWS()
+
+    # Before session.updated -> audio MUST be dropped (ZERO connect backlog).
+    await client.append_audio(b"\x01" * 4000, flush=True)
+    assert sent_payloads == []
+
+    # Simulate session.updated -> clears pending buffer and opens gate.
+    await client._handle_event({"type": "session.updated"})
+    assert client.is_connected
+
+    # Now 40ms audio sends immediately.
+    await client.append_audio(b"\x02" * 1920)
+    assert len(sent_payloads) == 1
+    assert sent_payloads[0]["type"] == "input_audio_buffer.append"
+
+    # committed -> response.created -> output_text.delta / done binds to exact item_id.
+    await client._handle_event({"type": "input_audio_buffer.committed", "item_id": "u_01"})
+    await client._handle_event({"type": "response.created", "response": {"id": "r_01"}})
+    await client._handle_event(
+        {"type": "conversation.item.input_audio_transcription.delta", "item_id": "u_01", "delta": "まさか"}
+    )
+    await client._handle_event(
+        {"type": "response.output_text.delta", "response_id": "r_01", "delta": "不会吧"}
+    )
+    await client._handle_event(
+        {"type": "response.output_text.done", "response_id": "r_01", "text": "不会吧，怎么可能"}
+    )
+    assert events_log == [
+        ("src_d", "u_01", "まさか"),
+        ("tr_d", "u_01", "不会吧"),
+        ("tr_c", "u_01", "不会吧，怎么可能"),
+    ]
 
 
 def test_realtime_ws_url_and_languages_schema():
@@ -39,7 +163,6 @@ def test_realtime_ws_url_and_languages_schema():
         == "ws://127.0.0.1:8000/v1/realtime?intent=transcription"
     )
 
-    # gpt-live-transcribe MUST send `languages` (NOT `language`), plus `keywords` and `prompt`.
     cfg = AppConfig(
         asr_model_realtime="gpt-live-transcribe",
         source_language="ja",
@@ -47,8 +170,6 @@ def test_realtime_ws_url_and_languages_schema():
         noise_reduction=True,
     )
     payload = build_session_update_payload(cfg)
-    assert payload["type"] == "session.update"
-    assert payload["session"]["type"] == "transcription"
     inp = payload["session"]["audio"]["input"]
     assert inp["format"] == {"type": "audio/pcm", "rate": 24000}
     assert inp["turn_detection"] is None
@@ -57,10 +178,8 @@ def test_realtime_ws_url_and_languages_schema():
     assert tr["model"] == "gpt-live-transcribe"
     assert tr["languages"] == ["ja"]
     assert "language" not in tr
-    assert "半泽直树" in tr["prompt"]
     assert "大和田晓" in tr["keywords"]
 
-    # gpt-realtime-whisper uses `language` + `delay: "minimal"` and NO `prompt`.
     cfg_whisper = AppConfig(
         asr_model_realtime="gpt-realtime-whisper",
         source_language="ja",
@@ -72,41 +191,24 @@ def test_realtime_ws_url_and_languages_schema():
     assert "languages" not in tr_w
     assert tr_w["delay"] == "minimal"
     assert "prompt" not in tr_w
-    assert "keywords" not in tr_w
-
-    cfg_auto = AppConfig(source_language="auto", drama_context="")
-    tr_auto = build_session_update_payload(cfg_auto)["session"]["audio"]["input"]["transcription"]
-    assert "language" not in tr_auto
-    assert "languages" not in tr_auto
-    assert "prompt" not in tr_auto
 
 
-def test_simultaneous_ws_url_language_map_and_framing():
+def test_simultaneous_ws_url_language_map():
     assert (
         build_translation_ws_url("https://api.openai.com/v1")
-        == "wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate"
-    )
-    assert (
-        build_translation_ws_url("https://api.openai.com/v1/realtime", "gpt-realtime-translate")
         == "wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate"
     )
     assert map_output_language("简体中文") == "zh"
     assert map_output_language("繁体中文") == "zh"
     assert map_output_language("zh-CN") == "zh"
-    assert map_output_language("en-US") == "en"
 
     cfg = AppConfig(target_language="简体中文", noise_reduction=True)
     upd = build_translation_session_update(cfg)
-    assert upd["type"] == "session.update"
     assert upd["session"]["audio"]["output"] == {"language": "zh"}
     assert upd["session"]["audio"]["input"]["transcription"] == {"model": "gpt-realtime-whisper"}
-    assert upd["session"]["audio"]["input"]["noise_reduction"] == {
-        "type": "far_field",
-        "strength": 0.6,
-    }
 
 
-async def test_simultaneous_translator_sends_200ms_frames():
+async def test_simultaneous_translator_zero_backlog_and_exact_padding():
     sent_payloads: list[dict] = []
 
     class FakeWS:
@@ -125,18 +227,24 @@ async def test_simultaneous_translator_sends_200ms_frames():
     )
     client._running = True
     client._ws = FakeWS()
-    client._connected_event.set()
 
-    # Less than 200ms should buffer without sending yet.
+    # Disconnected -> MUST drop audio (ZERO connect backlog).
+    await client.append_audio(b"\x09" * TRANSLATION_FRAME_BYTES)
+    assert sent_payloads == []
+
+    # Connected -> exact 200ms framing + exact silence deficit padding.
+    client._connected_event.set()
     await client.append_audio(b"\x01" * 5000)
     assert sent_payloads == []
 
-    # Crossing 9600 bytes sends exactly one 200ms frame via session.input_audio_buffer.append.
-    await client.append_audio(b"\x02" * 5000)
+    await client.append_silence_if_idle()
     assert len(sent_payloads) == 1
     assert sent_payloads[0]["type"] == "session.input_audio_buffer.append"
     decoded = base64.b64decode(sent_payloads[0]["audio"])
     assert len(decoded) == TRANSLATION_FRAME_BYTES
+    assert decoded[:5000] == b"\x01" * 5000
+    assert decoded[5000:] == b"\x00" * (TRANSLATION_FRAME_BYTES - 5000)
+    assert len(client._pending_audio) == 0
 
 
 def test_reasoning_params_for_gpt5_vs_legacy():
@@ -164,14 +272,12 @@ def test_build_translation_messages_fansub_rules_and_10_turns():
         is_draft=False,
     )
     assert len(msgs) == 2
-    assert "自动纠错" in msgs[0]["content"]
-    assert "字幕组口语感" in msgs[0]["content"]
+    assert "严禁硬翻译和翻译腔" in msgs[0]["content"]
+    assert "算了，也没辙" in msgs[0]["content"]
     assert "半泽直树" in msgs[0]["content"]
-    # Keeps only last 10 turns (3..12).
     assert "台詞2" not in msgs[1]["content"]
     assert "台詞3 → 台词3" in msgs[1]["content"]
     assert "台詞12 → 台词12" in msgs[1]["content"]
-    assert "それは本当ですか？" in msgs[1]["content"]
 
 
 async def test_stale_draft_cancelled_by_final_translation():

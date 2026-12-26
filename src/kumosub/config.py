@@ -14,11 +14,12 @@ DEFAULT_CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "KumoSub"
 DEFAULT_CONFIG_PATH = DEFAULT_CONFIG_DIR / "config.json"
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
+MODE_DIRECT = "direct"
 MODE_SIMULTANEOUS = "simultaneous"
 MODE_REALTIME = "realtime"
 MODE_SEGMENT = "segment"
-VALID_MODES = (MODE_SIMULTANEOUS, MODE_REALTIME, MODE_SEGMENT)
-CURRENT_CONFIG_VERSION = 2
+VALID_MODES = (MODE_DIRECT, MODE_REALTIME, MODE_SIMULTANEOUS, MODE_SEGMENT)
+CURRENT_CONFIG_VERSION = 3
 
 _KEYWORD_PREFIX_RE = re.compile(
     r"^(?:角色|人物|关键词|专有名词|词表|术语|Characters?|Keywords?|Terms?)\s*[:：]\s*(.+)$",
@@ -39,7 +40,8 @@ class AppConfig:
     proxy: str = ""
 
     # ASR & Translation
-    mode: str = MODE_SIMULTANEOUS  # "simultaneous" | "realtime" | "segment"
+    mode: str = MODE_DIRECT  # "direct" | "realtime" | "simultaneous" | "segment"
+    direct_model: str = "gpt-realtime-2.1-mini"
     simultaneous_model: str = "gpt-realtime-translate"
     simultaneous_input_asr: str = "gpt-realtime-whisper"
     asr_model_realtime: str = "gpt-live-transcribe"
@@ -93,7 +95,7 @@ class AppConfig:
         """Return valid ASR mode string."""
         if self.mode in VALID_MODES:
             return self.mode
-        return MODE_SIMULTANEOUS
+        return MODE_DIRECT
 
 
 def extract_keywords(drama_context: str, limit: int = 30) -> list[str]:
@@ -132,8 +134,8 @@ def extract_keywords(drama_context: str, limit: int = 30) -> list[str]:
     return keywords
 
 
-def _migrate_v1_to_v2(data: dict[str, Any]) -> dict[str, Any]:
-    """Upgrade untouched v1 slow defaults while preserving custom settings."""
+def _migrate_config(data: dict[str, Any]) -> dict[str, Any]:
+    """Upgrade untouched v1/v2 defaults while preserving user custom settings."""
     try:
         version = int(data.get("config_version", 1))
     except (TypeError, ValueError):
@@ -142,16 +144,20 @@ def _migrate_v1_to_v2(data: dict[str, Any]) -> dict[str, Any]:
         return data
 
     migrated = dict(data)
-    if migrated.get("mode") == MODE_REALTIME:
-        migrated["mode"] = MODE_SIMULTANEOUS
-    if migrated.get("vad_threshold") == 0.45:
-        migrated["vad_threshold"] = 0.30
-    if migrated.get("silence_duration_ms") == 500:
-        migrated["silence_duration_ms"] = 320
-    if migrated.get("max_turn_seconds") == 6.5:
-        migrated["max_turn_seconds"] = 4.0
-    if migrated.get("draft_translate_model") == "gpt-5.4-nano":
-        migrated["draft_translate_model"] = "gpt-5.4-mini"
+    if version < 2:
+        if migrated.get("vad_threshold") == 0.45:
+            migrated["vad_threshold"] = 0.30
+        if migrated.get("silence_duration_ms") == 500:
+            migrated["silence_duration_ms"] = 320
+        if migrated.get("max_turn_seconds") == 6.5:
+            migrated["max_turn_seconds"] = 4.0
+        if migrated.get("draft_translate_model") == "gpt-5.4-nano":
+            migrated["draft_translate_model"] = "gpt-5.4-mini"
+
+    if version < 3:
+        if migrated.get("mode") in (MODE_SIMULTANEOUS, MODE_REALTIME):
+            migrated["mode"] = MODE_DIRECT
+
     migrated["config_version"] = CURRENT_CONFIG_VERSION
     return migrated
 
@@ -167,7 +173,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         return AppConfig()
     if not isinstance(raw, dict):
         return AppConfig()
-    raw = _migrate_v1_to_v2(raw)
+    raw = _migrate_config(raw)
     valid_keys = {f.name for f in fields(AppConfig)}
     filtered = {k: v for k, v in raw.items() if k in valid_keys}
     try:

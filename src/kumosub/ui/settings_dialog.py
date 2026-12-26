@@ -28,7 +28,13 @@ from PySide6.QtWidgets import (
 )
 
 from kumosub.audio.capture import AudioDeviceInfo, list_audio_devices
-from kumosub.config import MODE_REALTIME, MODE_SEGMENT, MODE_SIMULTANEOUS, AppConfig
+from kumosub.config import (
+    MODE_DIRECT,
+    MODE_REALTIME,
+    MODE_SEGMENT,
+    MODE_SIMULTANEOUS,
+    AppConfig,
+)
 from kumosub.engines.translator import test_connection
 
 _DARK_QSS = """
@@ -159,10 +165,20 @@ class SettingsDialog(QDialog):
         form.addRow("网络代理：", self._proxy_edit)
 
         self._mode_combo = QComboBox(page)
-        self._mode_combo.addItem("同声传译 · 逐字实时 (gpt-realtime-translate，延迟最低)", MODE_SIMULTANEOUS)
+        self._mode_combo.addItem("听音精译 · 低延迟说人话 (gpt-realtime-2.1，推荐)", MODE_DIRECT)
         self._mode_combo.addItem("流式精翻 · 字幕组级 (实时转写 + 上下文精译)", MODE_REALTIME)
-        self._mode_combo.addItem("省钱精翻 · 分句模式 (gpt-transcribe + 上下文精译)", MODE_SEGMENT)
+        self._mode_combo.addItem("纯速记同传 (gpt-realtime-translate，偏直译)", MODE_SIMULTANEOUS)
+        self._mode_combo.addItem("省钱精翻 · 分句模式 (gpt-transcribe)", MODE_SEGMENT)
         form.addRow("识别模式：", self._mode_combo)
+
+        self._direct_model_combo = QComboBox(page)
+        self._direct_model_combo.setEditable(True)
+        self._direct_model_combo.addItems(["gpt-realtime-2.1-mini", "gpt-realtime-2.1"])
+        self._direct_model_combo.setToolTip(
+            "gpt-realtime-2.1-mini 响应更快、更省钱；\n"
+            "gpt-realtime-2.1 旗舰级中文口语意译质量最佳。"
+        )
+        form.addRow("听译模型：", self._direct_model_combo)
 
         self._realtime_asr_combo = QComboBox(page)
         self._realtime_asr_combo.setEditable(True)
@@ -351,8 +367,14 @@ class SettingsDialog(QDialog):
         self._base_url_edit.setText(c.base_url)
         self._proxy_edit.setText(c.proxy)
 
-        mode_map = {MODE_SIMULTANEOUS: 0, MODE_REALTIME: 1, MODE_SEGMENT: 2}
+        mode_map = {
+            MODE_DIRECT: 0,
+            MODE_REALTIME: 1,
+            MODE_SIMULTANEOUS: 2,
+            MODE_SEGMENT: 3,
+        }
         self._mode_combo.setCurrentIndex(mode_map.get(c.normalized_mode(), 0))
+        self._direct_model_combo.setCurrentText(c.direct_model)
         self._realtime_asr_combo.setCurrentText(c.asr_model_realtime)
         self._translate_model_combo.setCurrentText(c.translate_model)
         self._draft_model_combo.setCurrentText(c.draft_translate_model)
@@ -393,6 +415,7 @@ class SettingsDialog(QDialog):
         c.base_url = self._base_url_edit.text().strip() or "https://api.openai.com/v1"
         c.proxy = self._proxy_edit.text().strip()
         c.mode = str(self._mode_combo.currentData())
+        c.direct_model = self._direct_model_combo.currentText().strip() or "gpt-realtime-2.1-mini"
         c.asr_model_realtime = self._realtime_asr_combo.currentText().strip() or "gpt-live-transcribe"
         c.translate_model = self._translate_model_combo.currentText().strip() or "gpt-5.4-mini"
         c.draft_translate_model = self._draft_model_combo.currentText().strip() or "gpt-5.4-mini"

@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QApplication, QFileDialog, QSystemTrayIcon
 
 from kumosub.config import (
+    MODE_DIRECT,
     MODE_REALTIME,
     MODE_SEGMENT,
     MODE_SIMULTANEOUS,
@@ -137,16 +138,18 @@ class KumoSubApp(QObject):
 
     def toggle_mode(self) -> None:
         cycle = {
-            MODE_SIMULTANEOUS: MODE_REALTIME,
-            MODE_REALTIME: MODE_SEGMENT,
-            MODE_SEGMENT: MODE_SIMULTANEOUS,
+            MODE_DIRECT: MODE_REALTIME,
+            MODE_REALTIME: MODE_SIMULTANEOUS,
+            MODE_SIMULTANEOUS: MODE_SEGMENT,
+            MODE_SEGMENT: MODE_DIRECT,
         }
         labels = {
-            MODE_SIMULTANEOUS: "同声传译 · 逐字实时 (gpt-realtime-translate)",
+            MODE_DIRECT: "听音精译 · 低延迟说人话 (gpt-realtime-2.1)",
             MODE_REALTIME: "流式精翻 · 字幕组级",
+            MODE_SIMULTANEOUS: "纯速记同传 (gpt-realtime-translate)",
             MODE_SEGMENT: "省钱精翻 · 分句模式 (gpt-transcribe)",
         }
-        new_mode = cycle.get(self._config.normalized_mode(), MODE_SIMULTANEOUS)
+        new_mode = cycle.get(self._config.normalized_mode(), MODE_DIRECT)
         self._config.mode = new_mode
         save_config(self._config)
         self._overlay.apply_config(self._config)
@@ -186,6 +189,7 @@ class KumoSubApp(QObject):
                     or new_cfg.base_url != self._config.base_url
                     or new_cfg.proxy != self._config.proxy
                     or new_cfg.mode != self._config.mode
+                    or new_cfg.direct_model != self._config.direct_model
                     or new_cfg.asr_model_realtime != self._config.asr_model_realtime
                     or new_cfg.simultaneous_model != self._config.simultaneous_model
                     or new_cfg.simultaneous_input_asr != self._config.simultaneous_input_asr

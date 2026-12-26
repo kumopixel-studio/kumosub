@@ -1,4 +1,4 @@
-"""Async pipeline orchestrator supporting Simultaneous, Realtime, and Segment modes."""
+"""Async pipeline orchestrator supporting Direct, Realtime, Simultaneous, and Segment modes."""
 
 from __future__ import annotations
 
@@ -20,35 +20,47 @@ from kumosub.audio.vad import (
     SpeechStarted,
     create_vad_detector,
 )
-from kumosub.config import MODE_REALTIME, MODE_SIMULTANEOUS, AppConfig
+from kumosub.config import (
+    MODE_DIRECT,
+    MODE_REALTIME,
+    MODE_SIMULTANEOUS,
+    AppConfig,
+)
+from kumosub.engines.direct_realtime_translator import DirectRealtimeTranslator
 from kumosub.engines.realtime_asr import RealtimeTranscriber
 from kumosub.engines.segment_asr import SegmentTranscriber
 from kumosub.engines.simultaneous_asr import SimultaneousTranslator
-from kumosub.engines.translator import ContextTranslator
+from kumosub.engines.translator import ContextTranslator, is_stage_direction_or_noise
 from kumosub.models import ContinuousStreamSegmenter, SubtitleStore
 
 logger = logging.getLogger(__name__)
 
 _PUNCT_ONLY_RE = re.compile(r"^[\s\u3000。、，．.,!?！？…・「」『』（）()—\-~～♪♫]+$")
 _CLAUSE_PUNCT = set("、。？！，,.?!…")
-DRAFT_MIN_INTERVAL_SEC = 0.28
+_SENTENCE_COMMIT_PUNCT = set("。！？!?")
+DRAFT_MIN_INTERVAL_SEC = 0.22
 DRAFT_MIN_NEW_CHARS = 4
-DRAFT_IDLE_DELAY_SEC = 0.22
+DRAFT_IDLE_DELAY_SEC = 0.16
+PUNCT_FAST_COMMIT_DELAY_SEC = 0.14
 TRAILING_SILENCE_STREAM_SEC = 1.2
+DIRECT_SILENCE_TAIL_SEC = 1.0
+DIRECT_SILENCE_TICK_SEC = 0.04
 SIMULTANEOUS_SILENCE_INTERVAL_SEC = 0.20
 DIALOGUE_CONTEXT_LIMIT = 10
 
 
 def is_noise_transcript(text: str) -> bool:
-    """Return True for empty or punctuation-only ASR noise artifacts."""
+    """Return True for empty, punctuation-only, or pure stage-direction artifacts."""
     cleaned = text.strip()
     if not cleaned:
         return True
-    return bool(_PUNCT_ONLY_RE.match(cleaned))
+    if _PUNCT_ONLY_RE.match(cleaned):
+        return True
+    return is_stage_direction_or_noise(cleaned)
 
 
 class SubtitlePipeline(QObject):
-    """Runs capture -> VAD/stream -> ASR/Simultaneous -> translation in a background loop."""
+    """Runs capture -> direct/VAD/stream -> ASR -> Chinese fansub translation."""
 
     display_updated = Signal(object, object)  # (previous_entry, current_entry)
     status_changed = Signal(str)
@@ -171,11 +183,15 @@ class SubtitlePipeline(QObject):
         translator = ContextTranslator(cfg)
         segmenter = ContinuousStreamSegmenter(self._store)
 
+        direct_asr: DirectRealtimeTranslator | None = None
         simultaneous_asr: SimultaneousTranslator | None = None
         realtime_asr: RealtimeTranscriber | None = None
         segment_asr: SegmentTranscriber | None = None
+
         idle_draft_tasks: dict[str, asyncio.Task[None]] = {}
-        fallback_reason: list[str] = []
+        punct_commit_tasks: dict[str, asyncio.Task[None]] = {}
+        direct_zh_buffers: dict[str, str] = {}
+        fallback_info: list[tuple[str, str]] = []  # (origin_mode, reason)
         fallback_event = asyncio.Event()
 
         def _cancel_idle_timer(item_id: str) -> None:
@@ -183,23 +199,29 @@ class SubtitlePipeline(QObject):
             if task is not None and not task.done():
                 task.cancel()
 
+        def _cancel_punct_commit(item_id: str) -> None:
+            task = punct_commit_tasks.pop(item_id, None)
+            if task is not None and not task.done():
+                task.cancel()
+
         async def on_draft_partial(item_id: str, text: str) -> None:
-            if text:
+            if text and not is_stage_direction_or_noise(text):
                 self._store.set_translation(item_id, text, final=False)
                 self._emit_display()
 
         async def on_draft_done(item_id: str, text: str) -> None:
-            if text:
+            if text and not is_stage_direction_or_noise(text):
                 self._store.set_translation(item_id, text, final=False)
                 self._emit_display()
 
         async def on_final_partial(item_id: str, text: str) -> None:
-            if text:
+            if text and not is_stage_direction_or_noise(text):
                 self._store.set_translation(item_id, text, final=False)
                 self._emit_display()
 
         async def on_final_done(item_id: str, text: str) -> None:
-            self._store.set_translation(item_id, text, final=True)
+            cleaned = "" if is_stage_direction_or_noise(text) else text
+            self._store.set_translation(item_id, cleaned, final=True)
             self._emit_display()
 
         def _fire_draft(item_id: str, src: str, now: float) -> None:
@@ -230,7 +252,7 @@ class SubtitlePipeline(QObject):
                         return
                     last_len, last_ts = self._draft_state.get(item_id, (0, 0.0))
                     now = time.monotonic()
-                    if len(src) > last_len and (now - last_ts >= 0.15):
+                    if len(src) > last_len and (now - last_ts >= 0.12):
                         _fire_draft(item_id, src, now)
                 except asyncio.CancelledError:
                     pass
@@ -239,6 +261,22 @@ class SubtitlePipeline(QObject):
                         idle_draft_tasks.pop(item_id, None)
 
             idle_draft_tasks[item_id] = asyncio.create_task(_wait_and_translate())
+
+        def _schedule_punct_commit(item_id: str) -> None:
+            _cancel_punct_commit(item_id)
+
+            async def _wait_and_commit() -> None:
+                try:
+                    await asyncio.sleep(PUNCT_FAST_COMMIT_DELAY_SEC)
+                    if realtime_asr is not None:
+                        await realtime_asr.commit_turn()
+                except asyncio.CancelledError:
+                    pass
+                finally:
+                    if punct_commit_tasks.get(item_id) is asyncio.current_task():
+                        punct_commit_tasks.pop(item_id, None)
+
+            punct_commit_tasks[item_id] = asyncio.create_task(_wait_and_commit())
 
         async def on_realtime_delta(item_id: str, delta: str) -> None:
             now = time.monotonic()
@@ -258,9 +296,15 @@ class SubtitlePipeline(QObject):
             elif new_chars > 0:
                 _schedule_idle_draft(item_id)
 
+            if any(ch in _SENTENCE_COMMIT_PUNCT for ch in delta):
+                _schedule_punct_commit(item_id)
+            else:
+                _cancel_punct_commit(item_id)
+
         async def on_realtime_completed(item_id: str, transcript: str) -> None:
             now = time.monotonic()
             _cancel_idle_timer(item_id)
+            _cancel_punct_commit(item_id)
             self._draft_state.pop(item_id, None)
             cleaned = transcript.strip()
             if is_noise_transcript(cleaned):
@@ -302,6 +346,46 @@ class SubtitlePipeline(QObject):
                 on_done=on_final_done,
             )
 
+        # --- Direct audio-native realtime callbacks ---
+        async def on_direct_source_delta(item_id: str, delta: str) -> None:
+            self._store.upsert_delta(item_id, delta, time.monotonic())
+            self._emit_display()
+
+        async def on_direct_source_completed(item_id: str, transcript: str) -> None:
+            cleaned = transcript.strip()
+            if is_noise_transcript(cleaned):
+                return
+            self._store.set_source_final(item_id, cleaned, time.monotonic())
+            self._emit_display()
+
+        async def on_direct_translation_delta(item_id: str, delta: str) -> None:
+            now = time.monotonic()
+            acc = direct_zh_buffers.get(item_id, "") + delta
+            direct_zh_buffers[item_id] = acc
+            cleaned = acc.strip()
+            if is_stage_direction_or_noise(cleaned):
+                return
+            if self._store.get(item_id) is None:
+                self._store.upsert_delta(item_id, "", now)
+            self._store.set_translation(item_id, cleaned, final=False)
+            self._emit_display()
+
+        async def on_direct_translation_done(item_id: str, text: str) -> None:
+            now = time.monotonic()
+            raw = text or direct_zh_buffers.pop(item_id, "")
+            direct_zh_buffers.pop(item_id, None)
+            cleaned = raw.strip()
+            if is_stage_direction_or_noise(cleaned):
+                if self._store.get(item_id) is not None:
+                    self._store.set_translation(item_id, "", final=True)
+                    self._emit_display()
+                return
+            if self._store.get(item_id) is None:
+                self._store.upsert_delta(item_id, "", now)
+            self._store.set_translation(item_id, cleaned, final=True)
+            self._emit_display()
+
+        # --- Simultaneous translator callbacks ---
         async def on_sim_input_delta(delta: str) -> None:
             prev_entry, curr_entry = segmenter.on_input_delta(delta, time.monotonic())
             self.display_updated.emit(prev_entry, curr_entry)
@@ -310,10 +394,13 @@ class SubtitlePipeline(QObject):
             prev_entry, curr_entry = segmenter.on_output_delta(delta, time.monotonic())
             self.display_updated.emit(prev_entry, curr_entry)
 
-        async def on_sim_unsupported(reason: str) -> None:
-            if not fallback_reason:
-                fallback_reason.append(reason)
-                fallback_event.set()
+        def _make_unsupported_cb(origin_mode: str):
+            async def _on_unsupported(reason: str) -> None:
+                if not fallback_info:
+                    fallback_info.append((origin_mode, reason))
+                    fallback_event.set()
+
+            return _on_unsupported
 
         try:
             dev = capture.start()
@@ -335,14 +422,26 @@ class SubtitlePipeline(QObject):
             await engine.start()
             return engine
 
-        if mode == MODE_SIMULTANEOUS:
+        if mode == MODE_DIRECT:
+            direct_asr = DirectRealtimeTranslator(
+                cfg,
+                on_source_delta=on_direct_source_delta,
+                on_source_completed=on_direct_source_completed,
+                on_translation_delta=on_direct_translation_delta,
+                on_translation_done=on_direct_translation_done,
+                on_status=lambda s: self.status_changed.emit(s),
+                on_error=lambda e: self.error_occurred.emit(e),
+                on_unsupported=_make_unsupported_cb(MODE_DIRECT),
+            )
+            await direct_asr.start()
+        elif mode == MODE_SIMULTANEOUS:
             simultaneous_asr = SimultaneousTranslator(
                 cfg,
                 on_input_delta=on_sim_input_delta,
                 on_output_delta=on_sim_output_delta,
                 on_status=lambda s: self.status_changed.emit(s),
                 on_error=lambda e: self.error_occurred.emit(e),
-                on_unsupported=on_sim_unsupported,
+                on_unsupported=_make_unsupported_cb(MODE_SIMULTANEOUS),
             )
             await simultaneous_asr.start()
         elif mode == MODE_REALTIME:
@@ -356,6 +455,7 @@ class SubtitlePipeline(QObject):
             self.status_changed.emit("运行中 · 分句精翻模式")
 
         trailing_silence_until = 0.0
+        direct_silence_until = 0.0
 
         async def handle_events(events: list, now: float) -> None:
             nonlocal trailing_silence_until
@@ -382,20 +482,26 @@ class SubtitlePipeline(QObject):
         try:
             last_audio_ts = time.monotonic()
             last_sim_silence_ts = last_audio_ts
+            last_direct_silence_ts = last_audio_ts
             last_meter_ts = 0.0
-            silence_tick_bytes = b"\x00" * (768 * 2)  # 32ms @ 24kHz PCM16
+            silence_tick_bytes_32ms = b"\x00" * (768 * 2)  # 32ms @ 24kHz PCM16
+            silence_tick_bytes_40ms = b"\x00" * (960 * 2)  # 40ms @ 24kHz PCM16
 
             while not stop_event.is_set():
-                # Safe out-of-band switch when gpt-realtime-translate is unsupported.
+                # Safe out-of-band switch when direct/simultaneous model is unsupported.
                 if fallback_event.is_set():
                     fallback_event.clear()
-                    old_sim = simultaneous_asr
-                    simultaneous_asr = None
-                    if old_sim is not None:
-                        await old_sim.stop()
+                    origin_mode, reason = fallback_info[-1] if fallback_info else (mode, "")
+                    if direct_asr is not None:
+                        await direct_asr.stop()
+                        direct_asr = None
+                    if simultaneous_asr is not None:
+                        await simultaneous_asr.stop()
+                        simultaneous_asr = None
                     mode = MODE_REALTIME
-                    msg = "当前 Key 暂不支持同声传译模型，已自动切换为「流式精翻」模式"
-                    logger.warning("%s (reason=%s)", msg, fallback_reason[0] if fallback_reason else "")
+                    label = "听音精译" if origin_mode == MODE_DIRECT else "纯速记同传"
+                    msg = f"当前 Key 暂不支持{label}模型，已自动切换为「流式精翻」模式"
+                    logger.warning("%s (reason=%s)", msg, reason)
                     self.mode_auto_fallback.emit(MODE_REALTIME, msg)
                     self.error_occurred.emit(msg)
                     realtime_asr = await _start_realtime_engine()
@@ -412,6 +518,12 @@ class SubtitlePipeline(QObject):
                     if now - last_meter_ts >= 0.08:
                         self.level_updated.emit(min(1.0, rms * 3.0))
                         last_meter_ts = now
+
+                    if mode == MODE_DIRECT and direct_asr is not None:
+                        await direct_asr.append_audio(pcm24k.tobytes())
+                        direct_silence_until = now + DIRECT_SILENCE_TAIL_SEC
+                        last_direct_silence_ts = now
+                        continue
 
                     if mode == MODE_SIMULTANEOUS and simultaneous_asr is not None:
                         await simultaneous_asr.append_audio(pcm24k.tobytes())
@@ -431,7 +543,16 @@ class SubtitlePipeline(QObject):
 
                 now = time.monotonic()
                 if not got_any:
-                    if mode == MODE_SIMULTANEOUS and simultaneous_asr is not None:
+                    if mode == MODE_DIRECT and direct_asr is not None:
+                        # Feed 1.0s of silence after WASAPI stops callbacks so server_vad
+                        # immediately commits the trailing sentence, then idle to save tokens.
+                        if (
+                            now < direct_silence_until
+                            and now - last_direct_silence_ts >= DIRECT_SILENCE_TICK_SEC
+                        ):
+                            last_direct_silence_ts = now
+                            await direct_asr.append_audio(silence_tick_bytes_40ms, flush=True)
+                    elif mode == MODE_SIMULTANEOUS and simultaneous_asr is not None:
                         if now - last_sim_silence_ts >= SIMULTANEOUS_SILENCE_INTERVAL_SEC:
                             last_sim_silence_ts = now
                             await simultaneous_asr.append_silence_if_idle()
@@ -447,13 +568,13 @@ class SubtitlePipeline(QObject):
                             and not gate.is_speaking
                             and now < trailing_silence_until
                         ):
-                            await realtime_asr.append_audio(silence_tick_bytes)
+                            await realtime_asr.append_audio(silence_tick_bytes_32ms)
 
                     if now - last_meter_ts >= 0.12:
                         self.level_updated.emit(0.0)
                         last_meter_ts = now
 
-                await asyncio.sleep(0.012)
+                await asyncio.sleep(0.010)
 
             trailing = gate.flush(time.monotonic())
             if trailing:
@@ -461,7 +582,11 @@ class SubtitlePipeline(QObject):
         finally:
             for task in list(idle_draft_tasks.values()):
                 task.cancel()
+            for task in list(punct_commit_tasks.values()):
+                task.cancel()
             capture.stop()
+            if direct_asr is not None:
+                await direct_asr.stop()
             if simultaneous_asr is not None:
                 await simultaneous_asr.stop()
             if realtime_asr is not None:

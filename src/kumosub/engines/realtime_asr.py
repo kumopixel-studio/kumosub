@@ -16,9 +16,9 @@ from kumosub.config import AppConfig, extract_keywords
 
 logger = logging.getLogger(__name__)
 
-# 24kHz mono PCM16 = 48,000 bytes/sec => 100 ms = 4,800 bytes, 60 ms = 2,880 bytes.
+# 24kHz mono PCM16 = 48,000 bytes/sec => 100 ms = 4,800 bytes, 40 ms = 1,920 bytes.
 MIN_COMMIT_BYTES = 4800
-APPEND_BATCH_BYTES = 2880  # ~60ms chunks keep live caption cadence snappy.
+APPEND_BATCH_BYTES = 1920  # ~40ms chunks keep live caption cadence ultra-responsive.
 
 DeltaCallback = Callable[[str, str], Awaitable[None]]
 CompletedCallback = Callable[[str, str], Awaitable[None]]
@@ -168,7 +168,7 @@ class RealtimeTranscriber:
 
     async def append_audio(self, pcm24k: bytes, *, flush: bool = False) -> None:
         """Buffer and stream 24kHz mono PCM16 bytes via `input_audio_buffer.append`."""
-        if not self._running or not pcm24k:
+        if not self._running or not pcm24k or not self.is_connected:
             return
         self._pending_audio.extend(pcm24k)
         if not flush and len(self._pending_audio) < APPEND_BATCH_BYTES:
@@ -191,10 +191,7 @@ class RealtimeTranscriber:
         if not self._pending_audio:
             return
         if not self.is_connected:
-            # Cap offline buffer to 2 seconds to avoid stale bursts on reconnect.
-            max_offline = 24000 * 2 * 2
-            if len(self._pending_audio) > max_offline:
-                del self._pending_audio[:-max_offline]
+            self._pending_audio.clear()
             return
 
         chunk = bytes(self._pending_audio)
@@ -264,6 +261,7 @@ class RealtimeTranscriber:
                             payload = build_session_update_payload(self._config)
                             await self._send_json(payload)
                         elif etype == "session.updated":
+                            self._pending_audio.clear()
                             self._connected_event.set()
                             model_name = self._config.asr_model_realtime.strip() or "gpt-live-transcribe"
                             self._on_status(f"已连接 · 流式精翻 ({model_name})")

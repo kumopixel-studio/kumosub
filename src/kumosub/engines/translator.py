@@ -1,9 +1,11 @@
-"""Context-aware fansub-grade streaming translator powered by OpenAI Chat API."""
+"""Context-aware Chinese fansub streaming translator powered by OpenAI Chat API."""
 
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import logging
+import re
 from collections.abc import Awaitable, Callable
 
 import httpx
@@ -17,12 +19,33 @@ PartialCallback = Callable[[str, str], Awaitable[None]]
 DoneCallback = Callable[[str, str], Awaitable[None]]
 
 _REASONING_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+_PUNCT_OR_MUSIC_RE = re.compile(
+    r"^[\s\u3000。、，．.,!?！？…・「」『』（）()\[\]【】—\-~～♪♫♬♩★☆]+$"
+)
+_STAGE_DIRECTION_RE = re.compile(
+    r"^[\s\(\（\[\【<《]*(?:音乐|配乐|背景音|背景音乐|BGM|bgm|笑|笑声|轻笑|大笑|哭|哭声|叹气|喘息|沉默|无声|静音|掌声|鼓掌|片头曲|片尾曲|旁白|环境音|音效|music|laughter|applause|silence|sigh|groan|cough|snort|chuckle)[\s\)\）\]\】>》♪♫。！!]*$",
+    re.IGNORECASE,
+)
+
+
+def is_stage_direction_or_noise(text: str) -> bool:
+    """Return True for empty text, punctuation-only, or pure BGM/stage-direction tags."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return True
+    if _PUNCT_OR_MUSIC_RE.match(cleaned):
+        return True
+    return bool(_STAGE_DIRECTION_RE.match(cleaned))
 
 
 def is_reasoning_model(model: str) -> bool:
     """Return True for OpenAI reasoning-capable models requiring reasoning_effort."""
     name = (model or "").strip().lower()
     return name.startswith(_REASONING_PREFIXES)
+
+
+def _supports_http2() -> bool:
+    return importlib.util.find_spec("h2") is not None
 
 
 def build_translation_params(
@@ -47,6 +70,70 @@ def build_translation_params(
     return params
 
 
+def build_fansub_system_prompt(
+    source_language: str = "ja",
+    target_language: str = "简体中文",
+    drama_context: str = "",
+    *,
+    audio_native: bool = False,
+    is_draft: bool = False,
+) -> str:
+    """Build idiomatic Chinese-native drama fansub localization instructions."""
+    lang_hint = {
+        "ja": "日语",
+        "en": "英语",
+        "ko": "韩语",
+        "auto": "外语",
+    }.get(source_language.strip().lower(), source_language)
+
+    lines = [
+        f"你是国内顶级{lang_hint}影视字幕组听译员。把台词译成中国人平时脱口而出、看剧一眼就懂的地道{target_language}口语，严禁硬翻译和翻译腔。",
+        "",
+        "【地道口语对照（学习这种自然语感）】",
+        "- しょうがないなあ → ✗ 真是没办法的事啊  ✓ 算了，也没辙 / 真拿你没办法",
+        "- ちょっと待ってよ → ✗ 请稍微等一下哦  ✓ 等会儿 / 等等啊",
+        "- まさか、そんなわけないでしょ → ✗ 难道说，没有那样的道理吧  ✓ 不会吧，怎么可能",
+        "- さすが〇〇さんですね → ✗ 不愧是〇〇先生呢  ✓ 真有你的 / 还得是〇〇啊",
+        "- いいよ → 拒绝语气 ✓ 行了，不用了 / 算了吧；答应语气 ✓ 行啊 / 没问题",
+        "- 冗談じゃないよ → ✓ 开什么玩笑 / 别闹了",
+        "- どういうこと？ → ✓ 怎么回事？ / 啥意思？",
+        "- やっぱりね → ✓ 我就知道",
+        "- 気にするな → ✓ 别往心里去 / 没事儿",
+        "",
+        "【铁律】",
+        "1. 只输出译文本身：不要引号、序号、注释、括号说明或原话。",
+        "2. 补全省略的主语与宾语，贴合人物关系、敬语/平语、吐槽与情绪起伏。",
+        "3. 节奏精炼（通常 4~22 字），中国人看着顺眼；去掉句尾多余的「。」，保留必要的「？」「！」。",
+    ]
+
+    if audio_native:
+        lines.extend(
+            [
+                "4. 你是在为剧集做实时中文字幕：直接根据演员声音的语气、性别与情绪意译。",
+                "5. 绝对禁止回答、附和或与剧中角色对话！不要扮演助手。",
+                "6. 遇到纯背景音乐、沉默、笑声、喘息等无对白音频时，只输出空字符串，严禁编造台词或输出「[音乐]」「（笑）」。",
+            ]
+        )
+    else:
+        draft_note = (
+            "当前为尚未说完的实时半句：先给出已说部分的自然口语意思，不要硬编句尾。"
+            if is_draft
+            else "结合前后对话补全主语与语气，输出最终定稿字幕。"
+        )
+        lines.extend(
+            [
+                "4. 原文来自实时语音识别，可能有同音错字、助词粘连或断句偏差；结合上下文直接意译纠正，切忌照字硬翻错词。",
+                "5. 遇到纯语气噪点、无意义乱码或「[音乐]」类标签时，只输出空字符串。",
+                f"6. {draft_note}",
+            ]
+        )
+
+    if drama_context.strip():
+        lines.extend(["", "【剧集背景、角色关系与专有名词】", drama_context.strip()])
+
+    return "\n".join(lines)
+
+
 def build_translation_messages(
     source_text: str,
     context_pairs: list[tuple[str, str]],
@@ -56,37 +143,15 @@ def build_translation_messages(
     drama_context: str = "",
     is_draft: bool = False,
 ) -> list[dict[str, str]]:
-    """Build concise J-drama fansub-grade subtitle translation prompt."""
-    lang_hint = {
-        "ja": "日语",
-        "en": "英语",
-        "ko": "韩语",
-        "auto": "外语",
-    }.get(source_language.strip().lower(), source_language)
-
-    draft_note = (
-        "当前为尚未说完的实时半句：先翻出已说出的自然意思，不要硬编句尾未说完的部分。"
-        if is_draft
-        else "结合上下文补全主语与宾语、理顺称谓与语气，输出最终定稿字幕。"
+    """Build compact prompt optimized for idiomatic Chinese TV/drama subtitles."""
+    system_prompt = build_fansub_system_prompt(
+        source_language=source_language,
+        target_language=target_language,
+        drama_context=drama_context,
+        audio_native=False,
+        is_draft=is_draft,
     )
-
-    system_lines = [
-        f"你是资深日剧/影视字幕组译者，将实时语音识别的{lang_hint}对白译成地道、传神、精炼的{target_language}字幕。",
-        "严格遵守：",
-        "1. 【只输出译文】不要加引号、序号、解释、括号注释或任何多余字符。",
-        "2. 【自动纠错】原文来自实时 ASR，可能存在同音误字、助词粘连或断句偏差；请结合前后对白推断真实含义并纠正，切忌照字硬翻错词。",
-        "3. 【字幕组口语感】补全日语省略的主语和宾语；准确传达人物关系、敬语/平语、情绪反讽（如 〜じゃないですか / 〜ってば / やっぱり / さすが / まさか / しょうがない / ちょっと 等要翻成地道中文口语，而非翻译腔）。",
-        "4. 【精炼节奏】每句尽量紧凑自然（通常 15~24 字内），去掉句尾多余的句号「。」，保留必要的「？」「！」；若只是纯噪音/无意义喘息乱码，输出空字符串。",
-        f"5. {draft_note}",
-    ]
-    if drama_context.strip():
-        system_lines.append("")
-        system_lines.append("【剧集背景、角色关系与专有名词】")
-        system_lines.append(drama_context.strip())
-
-    messages: list[dict[str, str]] = [
-        {"role": "system", "content": "\n".join(system_lines)}
-    ]
+    messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
 
     recent = context_pairs[-10:]
     if recent:
@@ -112,11 +177,11 @@ class ContextTranslator:
     def __init__(self, config: AppConfig) -> None:
         self._config = config
         proxy = config.normalized_proxy()
-        self._http_client = (
-            httpx.AsyncClient(proxy=proxy, timeout=25.0)
-            if proxy
-            else httpx.AsyncClient(timeout=25.0)
-        )
+        http2 = _supports_http2()
+        if proxy:
+            self._http_client = httpx.AsyncClient(proxy=proxy, timeout=25.0, http2=http2)
+        else:
+            self._http_client = httpx.AsyncClient(timeout=25.0, http2=http2)
         self._client = AsyncOpenAI(
             api_key=config.effective_api_key(),
             base_url=config.normalized_base_url(),
@@ -216,6 +281,8 @@ class ContextTranslator:
                     await on_partial(item_id, accumulated.strip())
 
             final_text = accumulated.strip()
+            if is_stage_direction_or_noise(final_text):
+                final_text = ""
             if token is not None and self._task_tokens.get(item_id) != token:
                 return ""
             await on_done(item_id, final_text)
@@ -246,10 +313,11 @@ async def test_connection(config: AppConfig) -> tuple[bool, str]:
         return False, "请先填写 OpenAI API Key（或设置 OPENAI_API_KEY 环境变量）。"
 
     proxy = config.normalized_proxy()
+    http2 = _supports_http2()
     http_client = (
-        httpx.AsyncClient(proxy=proxy, timeout=12.0)
+        httpx.AsyncClient(proxy=proxy, timeout=12.0, http2=http2)
         if proxy
-        else httpx.AsyncClient(timeout=12.0)
+        else httpx.AsyncClient(timeout=12.0, http2=http2)
     )
     client = AsyncOpenAI(
         api_key=api_key,

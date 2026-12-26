@@ -214,7 +214,7 @@ class AudioCapture:
         self,
         device_index: int | None = None,
         device_name: str = "",
-        max_queue_size: int = 120,
+        max_queue_size: int = 12,
     ) -> None:
         self._device_index = device_index
         self._device_name = device_name
@@ -237,7 +237,7 @@ class AudioCapture:
         self._pa = pyaudio.PyAudio()
         channels = dev.channels
         src_rate = dev.sample_rate
-        frames_per_buffer = max(256, int(round(src_rate * 0.032)))
+        frames_per_buffer = max(256, int(round(src_rate * 0.020)))
 
         # Prefer float32 for loopback clarity; fall back to int16 if rejected.
         open_formats = [(pyaudio.paFloat32, True), (pyaudio.paInt16, False)]
