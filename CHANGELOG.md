@@ -2,6 +2,20 @@
 
 All notable changes to KumoSub are documented in this file.
 
+## [1.2.3] - 2026-12-26
+
+### Changed
+- **Automatic Responsive Sizing & Fixed Cinema Placement**:
+  - Added `computeResponsiveSubtitleMetrics(videoHeight)` in `extension/content/parsers.js` so font sizes, line gap, letter spacing, and stroke thickness automatically adapt to windowed/fullscreen playback heights (`360p -> 20px`, `720p -> 27px`, `1080p -> 41px`, `1440p -> 46px`) at a fixed `6%` bottom baseline (`76%` width).
+  - Removed the hover quick-adjust toolbar and vertical drag handler from the video overlay (`pointer-events: none` throughout so clicks never conflict with Netflix).
+  - Streamlined the popup back to a clean single-screen layout with zero tabs and zero size/position sliders (keeps the 4 style presets, 3 display toggles, live audio listen, provider config, drama context, and SRT import/export).
+
+### Fixed
+- **Suppressed `[speaking ...]` / `（日语对白）` / `（外语对白）` Placeholders Completely**:
+  - Expanded `isForeignLanguagePlaceholder` to cover `[speaking in ...]`, `[continues in ...]`, `[talking in ...]`, `[chatting in ...]`, `[dialogue in ...]`, `（外语对白）`, `（用日语说）`, `（日语）`, `[外语]`, etc.
+  - Skipped placeholder cues locally before calling the translation API (never wastes tokens) and hid them during playback unless live audio listen is actively producing real dialogue.
+  - Updated `stripTranslatedSpeakerPrefix` and `buildBatchSystemPrompt` to drop any foreign-language placeholder outputs and bumped IndexedDB cache key namespace to `v3|`.
+
 ## [1.2.2] - 2026-12-26
 
 ### Fixed

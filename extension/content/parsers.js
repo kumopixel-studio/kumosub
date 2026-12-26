@@ -422,9 +422,32 @@
   function isForeignLanguagePlaceholder(text) {
     const cleaned = String(text || "").trim();
     if (!cleaned) return false;
-    return /^[\[(（【]\s*(?:(?:speaking|speaks|in|foreign|non-english)\b[^\]）】]*|(?:日语|英语|韩语|法语|德语|西语|西班牙语|俄语|外语|中文|粤语|泰语|意大利语)(?:对白|台词|说话|语音)?|说(?:日语|英语|韩语|法语|德语|西语|西班牙语|俄语|外语|中文|粤语|泰语|意大利语))\s*[\])）】]$/i.test(
+    return /^[\[(（【]\s*(?:(?:speaking|speaks|continues|talking|chatting|dialogue|foreign|non-english)\b[^\]）】]*|in\s+[a-z\s\-]+|(?:用)?(?:说)?(?:日|英|韩|法|德|西|西班牙|俄|外|中|粤|泰|意大利|葡萄牙|阿拉伯)语(?:对白|台词|说话|语音|说)?)\s*[\])）】]$/i.test(
       cleaned
     );
+  }
+
+  function clampNum(min, max, val) {
+    return Math.max(min, Math.min(max, val));
+  }
+
+  function computeResponsiveSubtitleMetrics(videoHeight) {
+    const rawH = Number(videoHeight);
+    const h = Number.isFinite(rawH) && rawH > 0 ? rawH : 720;
+    const zhFontSize = clampNum(20, 46, Math.round(h * 0.038));
+    const srcFontSize = clampNum(13, 26, Math.round(zhFontSize * 0.56));
+    const lineGap = clampNum(6, 12, Math.round(zhFontSize * 0.24));
+    const letterSpacing = Math.round(clampNum(1.0, 2.2, zhFontSize * 0.045) * 10) / 10;
+    const strokeScale = Math.round(clampNum(0.9, 1.35, zhFontSize / 28) * 100) / 100;
+    return {
+      zhFontSize,
+      srcFontSize,
+      lineGap,
+      letterSpacing,
+      strokeScale,
+      bottomOffsetPct: 6,
+      maxWidthPct: 76,
+    };
   }
 
   class TimelineStore {
@@ -614,6 +637,7 @@
     isPreviewPage,
     shouldStartTranslatingVideo,
     isForeignLanguagePlaceholder,
+    computeResponsiveSubtitleMetrics,
     TimelineStore,
   };
 

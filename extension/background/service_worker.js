@@ -44,7 +44,7 @@ async function saveSettings(partial) {
 
 function cacheKey(settings, text) {
   const ctxHash = String(settings.dramaContext || "").trim().slice(0, 80);
-  return `v2|${settings.provider}|${settings.model}|${settings.sourceLanguage}|${settings.targetLanguage}|${ctxHash}|${text}`;
+  return `v3|${settings.provider}|${settings.model}|${settings.sourceLanguage}|${settings.targetLanguage}|${ctxHash}|${text}`;
 }
 
 function putMemory(key, value) {

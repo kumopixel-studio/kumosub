@@ -38,6 +38,7 @@ const {
   isPreviewPage,
   shouldStartTranslatingVideo,
   isForeignLanguagePlaceholder,
+  computeResponsiveSubtitleMetrics,
   TimelineStore,
 } = require("../content/parsers.js");
 
@@ -391,11 +392,34 @@ test("isPreviewPage, shouldStartTranslatingVideo, and isForeignLanguagePlacehold
   assert.equal(shouldStartTranslatingVideo(null, "import"), true);
 
   assert.equal(isForeignLanguagePlaceholder("[speaking Japanese]"), true);
+  assert.equal(isForeignLanguagePlaceholder("[speaking in Korean]"), true);
+  assert.equal(isForeignLanguagePlaceholder("[continues in Spanish]"), true);
+  assert.equal(isForeignLanguagePlaceholder("[talking in Japanese]"), true);
+  assert.equal(isForeignLanguagePlaceholder("[chatting in Mandarin]"), true);
+  assert.equal(isForeignLanguagePlaceholder("[dialogue in French]"), true);
   assert.equal(isForeignLanguagePlaceholder("(in Spanish)"), true);
   assert.equal(isForeignLanguagePlaceholder("（日语对白）"), true);
+  assert.equal(isForeignLanguagePlaceholder("（外语对白）"), true);
+  assert.equal(isForeignLanguagePlaceholder("（用日语说）"), true);
+  assert.equal(isForeignLanguagePlaceholder("（日语）"), true);
+  assert.equal(isForeignLanguagePlaceholder("[外语]"), true);
   assert.equal(isForeignLanguagePlaceholder("（说日语）"), true);
   assert.equal(isForeignLanguagePlaceholder("Hey, wait up!"), false);
   assert.equal(isForeignLanguagePlaceholder("大丈夫？"), false);
+});
+
+test("computeResponsiveSubtitleMetrics scales smoothly and clamps cleanly", () => {
+  const m360 = computeResponsiveSubtitleMetrics(360);
+  const m720 = computeResponsiveSubtitleMetrics(720);
+  const m1080 = computeResponsiveSubtitleMetrics(1080);
+  const m1440 = computeResponsiveSubtitleMetrics(1440);
+  assert.equal(m360.zhFontSize, 20);
+  assert.equal(m720.zhFontSize, 27);
+  assert.equal(m1080.zhFontSize, 41);
+  assert.equal(m1440.zhFontSize, 46);
+  assert.ok(m720.srcFontSize >= 13 && m720.srcFontSize < m720.zhFontSize);
+  assert.equal(m720.bottomOffsetPct, 6);
+  assert.equal(m720.maxWidthPct, 76);
 });
 
 test("TimelineStore.pickNextBatch honors 3-minute lookAheadSec and seek", () => {
@@ -433,7 +457,6 @@ test("STYLE_PRESETS and Realtime helpers produce valid GA session config", () =>
   assert.deepEqual(Object.keys(STYLE_PRESETS), ["cinema", "classic", "glass", "box"]);
   assert.equal(STYLE_PRESETS.cinema.bgOpacity, 0);
   assert.equal(STYLE_PRESETS.cinema.fontWeight, 600);
-  assert.equal(STYLE_PRESETS.cinema.letterSpacing, 1.5);
   assert.ok(STYLE_PRESETS.cinema.strokeWidth <= 1.2);
   assert.ok(STYLE_PRESETS.classic.strokeWidth <= 1.2);
   assert.equal(STYLE_PRESETS.glass.strokeWidth, 0);
@@ -519,7 +542,7 @@ test("stripSdhSpeakerLabels removes SDH speaker prefixes while preserving placeh
   assert.equal(stripRubyAndTags("<v John>JOHN: (sigh) Let's go</v>"), "Let's go");
 });
 
-test("stripTranslatedSpeakerPrefix and parseBatchTranslationResponse drop stray speaker names", () => {
+test("stripTranslatedSpeakerPrefix and parseBatchTranslationResponse drop stray speaker names and placeholders", () => {
   assert.equal(stripTranslatedSpeakerPrefix("麻美：算了，也没辙"), "算了，也没辙");
   assert.equal(
     stripTranslatedSpeakerPrefix("- 麻美：没事吧？\n- 夏希：没事"),
@@ -527,7 +550,10 @@ test("stripTranslatedSpeakerPrefix and parseBatchTranslationResponse drop stray 
   );
   assert.equal(stripTranslatedSpeakerPrefix("（旁白）三年后"), "三年后");
   assert.equal(stripTranslatedSpeakerPrefix("【男声】谁啊？"), "谁啊？");
-  assert.equal(stripTranslatedSpeakerPrefix("（日语对白）"), "（日语对白）");
+  assert.equal(stripTranslatedSpeakerPrefix("（日语对白）"), "");
+  assert.equal(stripTranslatedSpeakerPrefix("（西班牙语对白）"), "");
+  assert.equal(stripTranslatedSpeakerPrefix("（外语对白）"), "");
+  assert.equal(stripTranslatedSpeakerPrefix("[speaking Japanese]"), "");
   assert.equal(stripTranslatedSpeakerPrefix("12:30见"), "12:30见");
   assert.equal(stripTranslatedSpeakerPrefix("比如：明天见"), "比如：明天见");
   assert.equal(stripTranslatedSpeakerPrefix("问题是：我们没钱"), "问题是：我们没钱");
@@ -536,11 +562,15 @@ test("stripTranslatedSpeakerPrefix and parseBatchTranslationResponse drop stray 
     translations: [
       { i: 1, t: "麻美：算了，也没辙" },
       { i: 2, t: "（男声）谁啊？" },
+      { i: 3, t: "（日语对白）" },
     ],
   });
-  assert.deepEqual(parseBatchTranslationResponse(raw, [1, 2]), {
+  assert.deepEqual(parseBatchTranslationResponse(raw, [1, 2, 3]), {
     1: "算了，也没辙",
     2: "谁啊？",
+    3: "",
   });
-  assert.ok(buildBatchSystemPrompt({}).includes("严禁在译文开头输出说话人姓名"));
+  const prompt = buildBatchSystemPrompt({});
+  assert.ok(prompt.includes("严禁在译文开头输出说话人姓名"));
+  assert.ok(prompt.includes("严禁输出「（日语对白）」「（外语对白）」"));
 });

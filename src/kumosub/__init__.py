@@ -1,3 +1,3 @@
 """KumoSub — Windows real-time bilingual subtitle overlay."""
 
-__version__ = "1.2.2"
+__version__ = "1.2.3"

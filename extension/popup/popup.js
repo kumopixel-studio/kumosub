@@ -1,4 +1,4 @@
-/* KumoSub extension popup logic (ES module): 2-tab style studio + live audio toggle. */
+/* KumoSub extension popup logic (ES module): clean single-screen UI, zero sliders. */
 import { PROVIDER_PRESETS, STYLE_PRESETS } from "../background/translator_core.js";
 
 const USD_TO_CNY = 7.2;
@@ -6,7 +6,6 @@ const $ = (id) => document.getElementById(id);
 
 let activeStylePreset = "cinema";
 let liveAudioActive = false;
-let currentTimeOffsetSec = 0;
 
 function sendBg(msg) {
   return new Promise((resolve) => {
@@ -59,14 +58,6 @@ function getTabMediaStreamId(targetTabId) {
   });
 }
 
-function switchTab(name) {
-  const isStyle = name === "style";
-  $("tabStyleBtn").classList.toggle("active", isStyle);
-  $("tabModelBtn").classList.toggle("active", !isStyle);
-  $("panelStyle").classList.toggle("active", isStyle);
-  $("panelModel").classList.toggle("active", !isStyle);
-}
-
 function updateModelDatalist(providerKey) {
   const preset = PROVIDER_PRESETS[providerKey] || PROVIDER_PRESETS.custom;
   const list = $("modelList");
@@ -84,6 +75,12 @@ function updateModelDatalist(providerKey) {
   } else {
     keyInput.placeholder = "填写对应服务商 API Key（仅保存在本地）";
   }
+}
+
+function highlightPresets(presetKey) {
+  document.querySelectorAll(".preset-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.preset === presetKey);
+  });
 }
 
 function formatTokens(n) {
@@ -114,108 +111,13 @@ function updateLiveBar(active, hintText) {
   if (hintText) {
     $("liveHint").textContent = hintText;
   } else {
-    $("liveHint").textContent = liveAudioActive
-      ? "正在听译当前标签页音频..."
-      : "无字幕 / 外语片段没字幕？";
+    $("liveHint").textContent = liveAudioActive ? "正在听译当前标签页音频..." : "无字幕时开启实时听译";
   }
-}
-
-function syncSliderLabels() {
-  $("zhFontVal").textContent = $("zhFontSize").value;
-  $("srcFontVal").textContent = $("srcFontSize").value;
-  $("strokeVal").textContent = Number($("strokeWidth").value).toFixed(1);
-  $("letterSpacingVal").textContent = Number($("letterSpacing").value).toFixed(1);
-  $("lineGapVal").textContent = $("lineGap").value;
-  $("bottomOffsetVal").textContent = $("bottomOffsetPct").value;
-  $("maxWidthVal").textContent = $("maxWidthPct").value;
-  $("bgOpacityVal").textContent = $("bgOpacity").value;
-  $("srcOpacityVal").textContent = $("srcOpacity").value;
-  const offset = Number(currentTimeOffsetSec) || 0;
-  $("timeOffsetVal").textContent = `${offset > 0 ? "+" : ""}${offset.toFixed(1)}s`;
-}
-
-function highlightPresetAndSwatches(presetKey, zhColor) {
-  document.querySelectorAll(".preset-btn").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.preset === presetKey);
-  });
-  const normColor = String(zhColor || "#FFFFFF").toUpperCase();
-  document.querySelectorAll(".swatch").forEach((sw) => {
-    sw.classList.toggle("active", String(sw.dataset.color || "").toUpperCase() === normColor);
-  });
-}
-
-function applyPreviewPill(el, cfg) {
-  if (cfg.bgOpacity <= 0) {
-    el.style.background = "transparent";
-    el.style.backdropFilter = "none";
-    el.style.border = "none";
-    el.style.borderRadius = "0";
-    el.style.padding = "0 3px";
-  } else if (cfg.stylePreset === "glass") {
-    el.style.background = `rgba(12, 16, 26, ${(cfg.bgOpacity / 100).toFixed(2)})`;
-    el.style.backdropFilter = "blur(10px)";
-    el.style.border = "1px solid rgba(255,255,255,0.14)";
-    el.style.borderRadius = "5px";
-    el.style.padding = "2px 8px";
-  } else {
-    el.style.background = `rgba(10, 12, 18, ${(cfg.bgOpacity / 100).toFixed(2)})`;
-    el.style.backdropFilter = "none";
-    el.style.border = "none";
-    el.style.borderRadius = "5px";
-    el.style.padding = "2px 8px";
-  }
-}
-
-function renderLivePreview() {
-  const cfg = readForm();
-  const box = $("previewBox");
-  const src = $("previewSrc");
-  const zh = $("previewZh");
-
-  src.className = "preview-src preview-line";
-  zh.className = "preview-zh preview-line";
-
-  box.style.background = "transparent";
-  box.style.borderColor = "transparent";
-  box.style.gap = `${Math.max(2, Math.round(cfg.lineGap * 0.65))}px`;
-
-  src.style.display = cfg.bilingual ? "inline-block" : "none";
-  if (cfg.sourceOnTop) {
-    box.appendChild(src);
-    box.appendChild(zh);
-  } else {
-    box.appendChild(zh);
-    box.appendChild(src);
-  }
-
-  const zhStroke =
-    cfg.strokeWidth > 0 ? `${(cfg.strokeWidth * 0.62).toFixed(1)}px rgba(0,0,0,0.92)` : "0px transparent";
-  const srcStroke =
-    cfg.strokeWidth > 0 ? `${(cfg.strokeWidth * 0.42).toFixed(1)}px rgba(0,0,0,0.86)` : "0px transparent";
-
-  src.style.fontSize = `${Math.max(9, Math.round(cfg.srcFontSize * 0.58))}px`;
-  src.style.color = cfg.srcColor;
-  src.style.opacity = String(cfg.srcOpacity / 100);
-  src.style.letterSpacing = `${(cfg.letterSpacing * 0.35).toFixed(1)}px`;
-  src.style.webkitTextStroke = srcStroke;
-  src.style.textShadow = "0 1px 2px rgba(0,0,0,0.94), 0 2px 5px rgba(0,0,0,0.78)";
-  applyPreviewPill(src, cfg);
-
-  zh.style.fontSize = `${Math.max(12, Math.round(cfg.zhFontSize * 0.58))}px`;
-  zh.style.color = cfg.zhColor;
-  zh.style.fontWeight = String(cfg.fontWeight || 600);
-  zh.style.letterSpacing = `${(cfg.letterSpacing * 0.58).toFixed(1)}px`;
-  zh.style.webkitTextStroke = zhStroke;
-  zh.style.textShadow = "0 1px 2px rgba(0,0,0,0.96), 0 2px 7px rgba(0,0,0,0.85)";
-  applyPreviewPill(zh, cfg);
-
-  highlightPresetAndSwatches(cfg.stylePreset, cfg.zhColor);
 }
 
 function readForm() {
   const provider = $("provider").value || "openai";
   const preset = PROVIDER_PRESETS[provider] || PROVIDER_PRESETS.openai;
-  const stylePresetObj = STYLE_PRESETS[activeStylePreset] || STYLE_PRESETS.cinema;
   return {
     enabled: $("enabled").checked,
     provider,
@@ -229,19 +131,6 @@ function readForm() {
     hideNativeSubtitles: $("hideNativeSubtitles").checked,
     sourceOnTop: $("sourceOnTop").checked,
     stylePreset: activeStylePreset,
-    zhFontSize: Number($("zhFontSize").value) || 28,
-    srcFontSize: Number($("srcFontSize").value) || 15,
-    zhColor: $("zhColor").value || stylePresetObj.zhColor,
-    srcColor: stylePresetObj.srcColor,
-    srcOpacity: Number($("srcOpacity").value) || 82,
-    strokeWidth: Number($("strokeWidth").value),
-    lineGap: Number($("lineGap").value),
-    letterSpacing: Number($("letterSpacing").value),
-    maxWidthPct: Number($("maxWidthPct").value) || 76,
-    fontWeight: stylePresetObj.fontWeight || 600,
-    bottomOffsetPct: Number($("bottomOffsetPct").value) || 4,
-    bgOpacity: Number($("bgOpacity").value),
-    timeOffsetSec: Number(currentTimeOffsetSec) || 0,
   };
 }
 
@@ -261,21 +150,7 @@ function populateForm(s) {
   $("bilingual").checked = Boolean(s.bilingual);
   $("hideNativeSubtitles").checked = Boolean(s.hideNativeSubtitles);
   $("sourceOnTop").checked = Boolean(s.sourceOnTop);
-
-  $("zhColor").value = s.zhColor || "#FFFFFF";
-  $("srcOpacity").value = s.srcOpacity != null ? s.srcOpacity : 82;
-  $("zhFontSize").value = s.zhFontSize || 28;
-  $("srcFontSize").value = s.srcFontSize || 15;
-  $("strokeWidth").value = s.strokeWidth != null ? s.strokeWidth : 1.0;
-  $("letterSpacing").value = s.letterSpacing != null ? s.letterSpacing : 1.5;
-  $("lineGap").value = s.lineGap != null ? s.lineGap : 8;
-  $("bottomOffsetPct").value = s.bottomOffsetPct != null ? s.bottomOffsetPct : 4;
-  $("maxWidthPct").value = s.maxWidthPct || 76;
-  $("bgOpacity").value = s.bgOpacity != null ? s.bgOpacity : 0;
-  currentTimeOffsetSec = Number(s.timeOffsetSec) || 0;
-
-  syncSliderLabels();
-  renderLivePreview();
+  highlightPresets(activeStylePreset);
 }
 
 async function refreshStatus() {
@@ -341,10 +216,6 @@ async function refreshStatus() {
   txt.textContent = "等待播放带字幕的视频...";
 }
 
-async function applyLiveToTab() {
-  await sendTab({ type: "SETTINGS_UPDATED", settings: readForm() });
-}
-
 async function saveAndApply() {
   const cfg = readForm();
   const res = await sendBg({ type: "SAVE_SETTINGS", settings: cfg });
@@ -357,84 +228,18 @@ async function saveAndApply() {
   }
 }
 
-function applyStylePreset(key) {
-  const preset = STYLE_PRESETS[key];
-  if (!preset) return;
-  activeStylePreset = key;
-  $("bgOpacity").value = preset.bgOpacity;
-  $("zhColor").value = preset.zhColor;
-  $("srcOpacity").value = preset.srcOpacity;
-  $("strokeWidth").value = preset.strokeWidth;
-  $("letterSpacing").value = preset.letterSpacing;
-  $("lineGap").value = preset.lineGap;
-  $("maxWidthPct").value = preset.maxWidthPct;
-  syncSliderLabels();
-  renderLivePreview();
-  saveAndApply();
-}
-
-// --- Bind Events ---
-$("tabStyleBtn").addEventListener("click", () => switchTab("style"));
-$("tabModelBtn").addEventListener("click", () => switchTab("model"));
-
 document.querySelectorAll(".preset-btn").forEach((btn) => {
-  btn.addEventListener("click", () => applyStylePreset(btn.dataset.preset));
-});
-
-document.querySelectorAll(".swatch").forEach((sw) => {
-  sw.addEventListener("click", () => {
-    $("zhColor").value = sw.dataset.color;
-    renderLivePreview();
-    saveAndApply();
-  });
-});
-
-$("zhColor").addEventListener("input", () => {
-  renderLivePreview();
-  applyLiveToTab();
-});
-$("zhColor").addEventListener("change", saveAndApply);
-
-[
-  "zhFontSize",
-  "srcFontSize",
-  "srcOpacity",
-  "strokeWidth",
-  "letterSpacing",
-  "lineGap",
-  "bottomOffsetPct",
-  "maxWidthPct",
-  "bgOpacity",
-].forEach((id) => {
-  $(id).addEventListener("input", () => {
-    syncSliderLabels();
-    renderLivePreview();
-    applyLiveToTab();
-  });
-  $(id).addEventListener("change", saveAndApply);
-});
-
-document.querySelectorAll(".btn-step").forEach((btn) => {
   btn.addEventListener("click", () => {
-    const delta = Number(btn.dataset.delta) || 0;
-    const next = Math.round(Math.max(-5, Math.min(5, currentTimeOffsetSec + delta)) * 10) / 10;
-    currentTimeOffsetSec = next;
-    syncSliderLabels();
+    const key = btn.dataset.preset;
+    if (!STYLE_PRESETS[key]) return;
+    activeStylePreset = key;
+    highlightPresets(key);
     saveAndApply();
   });
-});
-
-$("timeOffsetVal").addEventListener("click", () => {
-  currentTimeOffsetSec = 0;
-  syncSliderLabels();
-  saveAndApply();
 });
 
 ["enabled", "bilingual", "hideNativeSubtitles", "sourceOnTop"].forEach((id) => {
-  $(id).addEventListener("change", () => {
-    renderLivePreview();
-    saveAndApply();
-  });
+  $(id).addEventListener("change", saveAndApply);
 });
 
 $("provider").addEventListener("change", () => {
@@ -560,14 +365,10 @@ $("clearBtn").addEventListener("click", async () => {
   refreshStatus();
 });
 
-// Boot: open Model tab automatically if API key missing (except Ollama).
+// Boot
 sendBg({ type: "GET_SETTINGS" }).then((resp) => {
   if (resp && resp.ok && resp.settings) {
     populateForm(resp.settings);
-    const needsKey =
-      !String(resp.settings.apiKey || "").trim() &&
-      String(resp.settings.provider || "openai").toLowerCase() !== "ollama";
-    switchTab(needsKey ? "model" : "style");
   }
   refreshStatus();
 });

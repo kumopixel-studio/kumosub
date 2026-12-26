@@ -1,5 +1,6 @@
 /* KumoSub content script: preview-guarded 3-layer capture, bounded 3-min look-ahead,
- * cinema-grade Shadow DOM bilingual subtitles, hover/drag adjustment, and live audio merge.
+ * auto-sized fixed-position cinema Shadow DOM overlay (zero manual UI clutter),
+ * placeholder suppression, and optional live audio subtitle merge.
  */
 (function () {
   "use strict";
@@ -19,9 +20,6 @@
       srcOpacity: 82,
       strokeWidth: 1.0,
       fontWeight: 600,
-      lineGap: 8,
-      letterSpacing: 1.5,
-      maxWidthPct: 76,
     },
     classic: {
       label: "经典黄字",
@@ -31,9 +29,6 @@
       srcOpacity: 84,
       strokeWidth: 1.2,
       fontWeight: 600,
-      lineGap: 8,
-      letterSpacing: 1.5,
-      maxWidthPct: 76,
     },
     glass: {
       label: "毛玻璃胶囊",
@@ -43,9 +38,6 @@
       srcOpacity: 82,
       strokeWidth: 0,
       fontWeight: 600,
-      lineGap: 8,
-      letterSpacing: 1.2,
-      maxWidthPct: 78,
     },
     box: {
       label: "Netflix黑底",
@@ -55,12 +47,8 @@
       srcOpacity: 85,
       strokeWidth: 0,
       fontWeight: 600,
-      lineGap: 8,
-      letterSpacing: 1.2,
-      maxWidthPct: 80,
     },
   };
-  const STYLE_ORDER = ["cinema", "classic", "glass", "box"];
 
   const DEFAULT_SETTINGS = {
     enabled: true,
@@ -76,19 +64,6 @@
     sourceOnTop: true,
     hideNativeSubtitles: true,
     stylePreset: "cinema",
-    zhFontSize: 28,
-    srcFontSize: 15,
-    zhColor: "#FFFFFF",
-    srcColor: "#E2E8F0",
-    srcOpacity: 82,
-    strokeWidth: 1.0,
-    lineGap: 8,
-    letterSpacing: 1.5,
-    maxWidthPct: 76,
-    fontWeight: 600,
-    bottomOffsetPct: 4,
-    bgOpacity: 0,
-    timeOffsetSec: 0,
   };
 
   const LOOK_AHEAD_SECONDS = 180;
@@ -141,18 +116,16 @@
     liveUpdatedAt: 0,
     liveFadeTimer: null,
     activeVideo: null,
+    lastVideoHeight: 0,
     videoResizeObserver: null,
     overlayHost: null,
     overlayBox: null,
     interactiveEl: null,
-    hoverBarEl: null,
-    stopLiveBtn: null,
     toastEl: null,
     toastTimer: null,
     linesEl: null,
     slotTopEl: null,
     slotBottomEl: null,
-    suppressClickUntil: 0,
     domLastText: "",
     domHistory: [],
     domTranslated: "",
@@ -166,10 +139,6 @@
 
   function isPreview() {
     return Parsers.isPreviewPage(location.hostname, location.pathname);
-  }
-
-  function clamp(min, max, val) {
-    return Math.max(min, Math.min(max, val));
   }
 
   function canTranslate() {
@@ -210,9 +179,9 @@
     });
   }
 
-  function persistSettingPatch(patch) {
-    state.settings = { ...state.settings, ...patch };
-    sendRuntime({ type: "SAVE_SETTINGS", settings: patch });
+  function getActiveStylePreset() {
+    const key = state.settings.stylePreset;
+    return (key && STYLE_PRESETS[key]) || STYLE_PRESETS.cinema;
   }
 
   // --- Layer 1: Listen IMMEDIATELY at document_start so zero early hooks are missed ---
@@ -413,7 +382,6 @@
       if (state.liveAudioActive) {
         state.liveAudioActive = false;
         clearLiveAudioText();
-        updateHoverLiveStopButton();
         sendRuntime({ type: "STOP_LIVE_AUDIO" });
       }
     }
@@ -444,17 +412,15 @@
       } catch (_) {}
     }
     state.videoResizeObserver = new ResizeObserver(() => {
+      const rect = video.getBoundingClientRect();
       positionOverlay();
+      if (Math.abs(Math.round(rect.height) - state.lastVideoHeight) >= 2) {
+        renderOverlay();
+      }
     });
     try {
       state.videoResizeObserver.observe(video);
     } catch (_) {}
-  }
-
-  function getEffectiveTime() {
-    const raw = state.activeVideo ? Number(state.activeVideo.currentTime || 0) : 0;
-    const offset = Number(state.settings.timeOffsetSec) || 0;
-    return Math.max(0, raw + offset);
   }
 
   // --- Layer 3: DOM Caption Fallback (only when no timeline cues captured) ---
@@ -492,6 +458,12 @@
     }
 
     if (!found || found === state.domLastText) return;
+    if (Parsers.isForeignLanguagePlaceholder(found)) {
+      state.domLastText = found;
+      state.domTranslated = "";
+      renderOverlay();
+      return;
+    }
     state.captureMode = "dom";
     state.domLastText = found;
     state.domTranslated = "";
@@ -541,9 +513,9 @@
     );
     if (!canStart) return;
 
-    const effectiveTime = getEffectiveTime();
+    const currentTime = video ? Number(video.currentTime || 0) : 0;
     const batch = state.timeline.pickNextBatch(
-      effectiveTime,
+      currentTime,
       state.translated,
       state.inFlight,
       20,
@@ -552,14 +524,28 @@
     );
     if (!batch || batch.items.length === 0) return;
 
+    // Skip foreign-language placeholder cues locally so we never display or pay for them.
+    const realItems = [];
     for (const item of batch.items) {
+      if (Parsers.isForeignLanguagePlaceholder(item.text)) {
+        state.translated.set(item.id, "");
+      } else {
+        realItems.push(item);
+      }
+    }
+    if (realItems.length === 0) {
+      setTimeout(kickScheduler, 40);
+      return;
+    }
+
+    for (const item of realItems) {
       state.inFlight.add(item.id);
     }
     state.activeRequests++;
 
     sendRuntime({
       type: "TRANSLATE_BATCH",
-      items: batch.items,
+      items: realItems,
       context: batch.context,
     })
       .then((resp) => {
@@ -567,7 +553,7 @@
           state.lastError = "";
           state.retryAfterTs = 0;
           accumulateUsage(resp);
-          for (const item of batch.items) {
+          for (const item of realItems) {
             const key = String(item.id);
             if (Object.prototype.hasOwnProperty.call(resp.translations, key)) {
               state.translated.set(item.id, resp.translations[key]);
@@ -580,7 +566,7 @@
         }
       })
       .finally(() => {
-        for (const item of batch.items) {
+        for (const item of realItems) {
           state.inFlight.delete(item.id);
         }
         state.activeRequests = Math.max(0, state.activeRequests - 1);
@@ -616,66 +602,7 @@
     }
   }
 
-  function updateHoverLiveStopButton() {
-    if (!state.stopLiveBtn) return;
-    state.stopLiveBtn.style.display = state.liveAudioActive ? "inline-flex" : "none";
-  }
-
-  function numSetting(val, fallback, min, max) {
-    if (val == null || val === "") return fallback;
-    const n = Number(val);
-    return Number.isFinite(n) ? clamp(min, max, n) : fallback;
-  }
-
-  function handleQuickAction(act) {
-    if (act === "font-down") {
-      const next = clamp(16, 56, numSetting(state.settings.zhFontSize, 28, 16, 56) - 2);
-      persistSettingPatch({ zhFontSize: next });
-      showToast(`中文字号 ${next}px`);
-      renderOverlay();
-      return;
-    }
-    if (act === "font-up") {
-      const next = clamp(16, 56, numSetting(state.settings.zhFontSize, 28, 16, 56) + 2);
-      persistSettingPatch({ zhFontSize: next });
-      showToast(`中文字号 ${next}px`);
-      renderOverlay();
-      return;
-    }
-    if (act === "cycle-style") {
-      const curIdx = STYLE_ORDER.indexOf(state.settings.stylePreset || "cinema");
-      const nextKey = STYLE_ORDER[(curIdx + 1) % STYLE_ORDER.length];
-      const preset = STYLE_PRESETS[nextKey];
-      const patch = {
-        stylePreset: nextKey,
-        bgOpacity: preset.bgOpacity,
-        zhColor: preset.zhColor,
-        srcColor: preset.srcColor,
-        srcOpacity: preset.srcOpacity,
-        strokeWidth: preset.strokeWidth,
-        fontWeight: preset.fontWeight,
-        lineGap: preset.lineGap,
-        letterSpacing: preset.letterSpacing,
-        maxWidthPct: preset.maxWidthPct,
-      };
-      persistSettingPatch(patch);
-      showToast(`字幕样式：${preset.label}`);
-      renderOverlay();
-      return;
-    }
-    if (act === "toggle-bi") {
-      const next = !state.settings.bilingual;
-      persistSettingPatch({ bilingual: next });
-      showToast(next ? "已开启双语对照" : "已切换为仅中文");
-      renderOverlay();
-      return;
-    }
-    if (act === "stop-live") {
-      sendRuntime({ type: "STOP_LIVE_AUDIO" });
-    }
-  }
-
-  // --- Fullscreen-safe Shadow DOM Cinema Overlay + Hover Quick-Bar + Vertical Drag ---
+  // --- Pure Auto-Sized Fixed-Position Cinema Shadow DOM Overlay (100% click-through) ---
   function ensureOverlay() {
     if (state.overlayHost) return state.overlayHost;
     if (!document.documentElement) return null;
@@ -709,7 +636,7 @@
       }
       .ks-toast {
         position: absolute;
-        bottom: calc(100% + 42px);
+        bottom: calc(100% + 12px);
         left: 50%;
         transform: translateX(-50%);
         white-space: nowrap;
@@ -731,66 +658,11 @@
         display: none;
         flex-direction: column;
         align-items: center;
-        pointer-events: auto;
+        pointer-events: none;
         box-sizing: border-box;
       }
       .ks-interactive.visible {
         display: flex;
-      }
-      .ks-hover-bar {
-        position: absolute;
-        bottom: calc(100% + 8px);
-        left: 50%;
-        transform: translateX(-50%) translateY(3px);
-        white-space: nowrap;
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        padding: 4px 6px;
-        border-radius: 999px;
-        background: rgba(12, 16, 26, 0.78);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        border: 1px solid rgba(255, 255, 255, 0.16);
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
-        opacity: 0;
-        transition: opacity 0.18s ease, transform 0.18s ease;
-        pointer-events: none;
-      }
-      .ks-interactive:hover .ks-hover-bar,
-      .ks-interactive.dragging .ks-hover-bar {
-        opacity: 1;
-        transform: translateX(-50%) translateY(0);
-        pointer-events: auto;
-      }
-      .ks-qbtn {
-        appearance: none;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        background: rgba(30, 41, 59, 0.72);
-        color: #F1F5F9;
-        font-family: inherit;
-        font-size: 11px;
-        font-weight: 600;
-        line-height: 1;
-        padding: 4px 8px;
-        border-radius: 999px;
-        cursor: pointer;
-        user-select: none;
-      }
-      .ks-qbtn:hover {
-        background: rgba(56, 189, 248, 0.28);
-        border-color: rgba(56, 189, 248, 0.62);
-      }
-      .ks-stop-live {
-        display: none;
-        background: rgba(185, 28, 28, 0.80);
-        border-color: rgba(248, 113, 113, 0.55);
-      }
-      .ks-stop-live:hover {
-        background: rgba(220, 38, 38, 0.92);
       }
       .ks-box {
         display: flex;
@@ -798,16 +670,10 @@
         align-items: center;
         width: 100%;
         padding: 2px 4px;
-        border-radius: 10px;
         text-align: center;
         background: transparent;
-        cursor: ns-resize;
+        pointer-events: none;
         user-select: none;
-        border: 1px solid transparent;
-        transition: border-color 0.15s ease;
-      }
-      .ks-interactive.dragging .ks-box {
-        border-color: rgba(56, 189, 248, 0.55);
       }
       .ks-slot-top {
         display: flex;
@@ -850,82 +716,8 @@
     const interactive = document.createElement("div");
     interactive.className = "ks-interactive";
 
-    const hoverBar = document.createElement("div");
-    hoverBar.className = "ks-hover-bar";
-    const buttons = [
-      { act: "font-down", label: "A-", title: "缩小中文字号" },
-      { act: "font-up", label: "A+", title: "放大中文字号" },
-      { act: "cycle-style", label: "样式", title: "切换影院/黄字/毛玻璃/底框预设" },
-      { act: "toggle-bi", label: "双语", title: "切换双语对照 / 仅中文" },
-      { act: "stop-live", label: "⏹ 停听译", title: "停止实时听译", cls: "ks-stop-live" },
-    ];
-    for (const def of buttons) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = def.cls ? `ks-qbtn ${def.cls}` : "ks-qbtn";
-      btn.textContent = def.label;
-      btn.title = def.title;
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        handleQuickAction(def.act);
-      });
-      btn.addEventListener("mousedown", (e) => e.stopPropagation());
-      btn.addEventListener("dblclick", (e) => e.stopPropagation());
-      hoverBar.appendChild(btn);
-      if (def.act === "stop-live") state.stopLiveBtn = btn;
-    }
-
     const box = document.createElement("div");
     box.className = "ks-box";
-    box.title = "上下拖动调整字幕位置";
-
-    box.addEventListener("click", (e) => {
-      if (Date.now() < state.suppressClickUntil) {
-        e.stopPropagation();
-        e.preventDefault();
-      }
-    });
-    box.addEventListener("dblclick", (e) => {
-      if (Date.now() < state.suppressClickUntil) {
-        e.stopPropagation();
-        e.preventDefault();
-      }
-    });
-    box.addEventListener("mousedown", (e) => {
-      if (e.button !== 0 || !state.activeVideo) return;
-      const startY = e.clientY;
-      const startPct = Number(state.settings.bottomOffsetPct);
-      const safeStart = Number.isFinite(startPct) ? startPct : 7;
-      const videoRect = state.activeVideo.getBoundingClientRect();
-      const height = Math.max(120, videoRect.height);
-      let moved = false;
-
-      const onMove = (me) => {
-        const deltaY = me.clientY - startY;
-        if (!moved && Math.abs(deltaY) < 3) return;
-        moved = true;
-        interactive.classList.add("dragging");
-        const nextPct = Math.round(clamp(1, 45, safeStart - (deltaY / height) * 100) * 10) / 10;
-        state.settings.bottomOffsetPct = nextPct;
-        positionOverlay();
-      };
-
-      const onUp = () => {
-        window.removeEventListener("mousemove", onMove, true);
-        window.removeEventListener("mouseup", onUp, true);
-        interactive.classList.remove("dragging");
-        if (moved) {
-          state.suppressClickUntil = Date.now() + 300;
-          persistSettingPatch({ bottomOffsetPct: state.settings.bottomOffsetPct });
-          showToast(`底部位置 ${Math.round(state.settings.bottomOffsetPct)}%`);
-        }
-      };
-
-      window.addEventListener("mousemove", onMove, true);
-      window.addEventListener("mouseup", onUp, true);
-    });
-
     const slotTop = document.createElement("div");
     slotTop.className = "ks-slot-top";
     const slotBottom = document.createElement("div");
@@ -934,7 +726,6 @@
     box.appendChild(slotBottom);
 
     interactive.appendChild(toast);
-    interactive.appendChild(hoverBar);
     interactive.appendChild(box);
     wrap.appendChild(interactive);
 
@@ -944,12 +735,10 @@
     state.overlayHost = host;
     state.overlayBox = wrap;
     state.interactiveEl = interactive;
-    state.hoverBarEl = hoverBar;
     state.linesEl = box;
     state.slotTopEl = slotTop;
     state.slotBottomEl = slotBottom;
     state.toastEl = toast;
-    updateHoverLiveStopButton();
 
     mountOverlayToCorrectParent();
     return host;
@@ -979,7 +768,8 @@
       return;
     }
 
-    const bottomPx = rect.height * (clamp(1, 45, Number(state.settings.bottomOffsetPct) || 7) / 100);
+    const metrics = Parsers.computeResponsiveSubtitleMetrics(rect.height);
+    const bottomPx = rect.height * (metrics.bottomOffsetPct / 100);
     wrap.style.display = "flex";
     wrap.style.left = `${rect.left}px`;
     wrap.style.top = `${rect.top}px`;
@@ -998,8 +788,8 @@
     }, 3200);
   }
 
-  function styleLinePill(el, cfg) {
-    const bgOpacity = numSetting(cfg.bgOpacity, 0, 0, 95);
+  function styleLinePill(el, preset, presetKey) {
+    const bgOpacity = preset.bgOpacity || 0;
     if (bgOpacity <= 0) {
       el.style.background = "transparent";
       el.style.backdropFilter = "none";
@@ -1015,7 +805,7 @@
     el.style.borderRadius = "7px";
     el.style.padding = "3px 13px";
     el.style.margin = "2px 0";
-    if (cfg.stylePreset === "glass") {
+    if (presetKey === "glass") {
       el.style.background = `rgba(12, 16, 26, ${alpha.toFixed(2)})`;
       el.style.backdropFilter = "blur(12px)";
       el.style.webkitBackdropFilter = "blur(12px)";
@@ -1030,7 +820,7 @@
     }
   }
 
-  function appendLinesToSlot(slot, text, cls, size, opts, cfg) {
+  function appendLinesToSlot(slot, text, cls, size, opts, preset, presetKey) {
     slot.textContent = "";
     if (!text) return;
     const rawLines = String(text).split("\n");
@@ -1046,7 +836,7 @@
       el.style.letterSpacing = `${opts.letterSpacing}px`;
       el.style.webkitTextStroke = opts.stroke;
       el.style.textShadow = opts.shadow;
-      styleLinePill(el, cfg);
+      styleLinePill(el, preset, presetKey);
       el.textContent = line;
       slot.appendChild(el);
     }
@@ -1066,13 +856,18 @@
       return;
     }
 
+    const videoRect = state.activeVideo ? state.activeVideo.getBoundingClientRect() : null;
+    const videoHeight = videoRect ? videoRect.height : 720;
+    state.lastVideoHeight = Math.round(videoHeight);
+    const metrics = Parsers.computeResponsiveSubtitleMetrics(videoHeight);
+
     let srcText = "";
     let zhText = "";
     let timelineSrc = "";
     let timelineZh = "";
 
     if (state.timeline.size > 0 && state.activeVideo) {
-      const active = state.timeline.getActiveCues(getEffectiveTime(), 2);
+      const active = state.timeline.getActiveCues(Number(state.activeVideo.currentTime || 0), 2);
       if (active.length > 0) {
         timelineSrc = active.map((c) => c.text).join("\n");
         const seenZh = new Set();
@@ -1103,34 +898,35 @@
     } else if (liveFresh) {
       srcText = state.liveSource;
       zhText = state.liveTranslated;
-    } else if (timelineSrc) {
-      srcText = timelineSrc;
-      zhText = timelineZh;
-    } else if (state.captureMode === "dom" && state.domLastText) {
+    } else if (isPlaceholder) {
+      // Never display "[speaking ...]" or "（日语对白）" placeholders.
+      srcText = "";
+      zhText = "";
+    } else if (
+      state.captureMode === "dom" &&
+      state.domLastText &&
+      !Parsers.isForeignLanguagePlaceholder(state.domLastText)
+    ) {
       srcText = state.domLastText;
       zhText = state.domTranslated;
     }
 
     const cfg = state.settings;
+    const presetKey = cfg.stylePreset && STYLE_PRESETS[cfg.stylePreset] ? cfg.stylePreset : "cinema";
+    const preset = STYLE_PRESETS[presetKey];
     const showSrc = Boolean(cfg.bilingual) && Boolean(srcText);
     const showZh = Boolean(zhText);
     const sig = [
       showSrc,
       showZh,
       cfg.bilingual,
-      cfg.stylePreset,
+      presetKey,
       cfg.sourceOnTop,
-      cfg.zhFontSize,
-      cfg.srcFontSize,
-      cfg.zhColor,
-      cfg.srcColor,
-      cfg.srcOpacity,
-      cfg.strokeWidth,
-      cfg.lineGap,
-      cfg.letterSpacing,
-      cfg.maxWidthPct,
-      cfg.fontWeight,
-      cfg.bgOpacity,
+      metrics.zhFontSize,
+      metrics.srcFontSize,
+      metrics.lineGap,
+      metrics.letterSpacing,
+      metrics.strokeScale,
       srcText,
       zhText,
     ].join("|");
@@ -1144,56 +940,91 @@
       return;
     }
 
-    const maxWidthPct = numSetting(cfg.maxWidthPct, 76, 50, 94);
-    interactive.style.width = `${maxWidthPct}%`;
+    interactive.style.width = `${metrics.maxWidthPct}%`;
+    box.style.gap = `${metrics.lineGap}px`;
 
-    const lineGap = numSetting(cfg.lineGap, 8, 2, 20);
-    box.style.gap = `${lineGap}px`;
-
-    const zhSize = numSetting(cfg.zhFontSize, 28, 16, 56);
-    const srcSize = numSetting(cfg.srcFontSize, 15, 12, 36);
-    const strokeW = numSetting(cfg.strokeWidth, 1.0, 0, 3);
-    const letterSpacing = numSetting(cfg.letterSpacing, 1.5, 0, 4);
-    const bgOpacity = numSetting(cfg.bgOpacity, 0, 0, 95);
-
+    const scaledStroke = preset.strokeWidth > 0 ? preset.strokeWidth * metrics.strokeScale : 0;
     const zhOpts = {
-      color: cfg.zhColor || "#FFFFFF",
+      color: preset.zhColor,
       opacity: 1,
-      weight: numSetting(cfg.fontWeight, 600, 400, 800),
-      letterSpacing: letterSpacing.toFixed(1),
-      stroke: strokeW > 0 ? `${strokeW.toFixed(1)}px rgba(0, 0, 0, 0.90)` : "0px transparent",
+      weight: preset.fontWeight,
+      letterSpacing: metrics.letterSpacing.toFixed(1),
+      stroke:
+        scaledStroke > 0 ? `${scaledStroke.toFixed(1)}px rgba(0, 0, 0, 0.90)` : "0px transparent",
       shadow:
         "0 1px 2px rgba(0, 0, 0, 0.96), 0 2px 8px rgba(0, 0, 0, 0.86), 0 0 18px rgba(0, 0, 0, 0.50)",
     };
     const srcOpts = {
-      color: cfg.srcColor || "#E2E8F0",
-      opacity: numSetting(cfg.srcOpacity, 82, 40, 100) / 100,
+      color: preset.srcColor,
+      opacity: preset.srcOpacity / 100,
       weight: 500,
-      letterSpacing: (letterSpacing * 0.45).toFixed(1),
+      letterSpacing: (metrics.letterSpacing * 0.45).toFixed(1),
       stroke:
-        strokeW > 0 ? `${(strokeW * 0.65).toFixed(1)}px rgba(0, 0, 0, 0.85)` : "0px transparent",
+        scaledStroke > 0
+          ? `${(scaledStroke * 0.65).toFixed(1)}px rgba(0, 0, 0, 0.85)`
+          : "0px transparent",
       shadow: "0 1px 2px rgba(0, 0, 0, 0.94), 0 2px 6px rgba(0, 0, 0, 0.78)",
     };
 
     // Fixed-seam dual-slot anchor: bottom slot reserves 2 lines so Line 1 NEVER jumps.
     const bottomIsZh = Boolean(cfg.sourceOnTop) || !Boolean(cfg.bilingual);
-    const bottomFontPx = bottomIsZh ? zhSize : srcSize;
+    const bottomFontPx = bottomIsZh ? metrics.zhFontSize : metrics.srcFontSize;
     const bottomLineRatio = bottomIsZh ? 1.5 : 1.46;
-    const pillPadPx = bgOpacity > 0 ? 10 : 2;
+    const pillPadPx = preset.bgOpacity > 0 ? 10 : 2;
     slotBottom.style.minHeight = `${Math.ceil((bottomFontPx * bottomLineRatio + pillPadPx) * 2)}px`;
 
     if (!cfg.bilingual) {
       slotTop.style.display = "none";
       slotTop.textContent = "";
-      appendLinesToSlot(slotBottom, showZh ? zhText : "", "ks-zh-line", zhSize, zhOpts, cfg);
+      appendLinesToSlot(
+        slotBottom,
+        showZh ? zhText : "",
+        "ks-zh-line",
+        metrics.zhFontSize,
+        zhOpts,
+        preset,
+        presetKey
+      );
     } else if (cfg.sourceOnTop) {
       slotTop.style.display = "flex";
-      appendLinesToSlot(slotTop, showSrc ? srcText : "", "ks-src-line", srcSize, srcOpts, cfg);
-      appendLinesToSlot(slotBottom, showZh ? zhText : "", "ks-zh-line", zhSize, zhOpts, cfg);
+      appendLinesToSlot(
+        slotTop,
+        showSrc ? srcText : "",
+        "ks-src-line",
+        metrics.srcFontSize,
+        srcOpts,
+        preset,
+        presetKey
+      );
+      appendLinesToSlot(
+        slotBottom,
+        showZh ? zhText : "",
+        "ks-zh-line",
+        metrics.zhFontSize,
+        zhOpts,
+        preset,
+        presetKey
+      );
     } else {
       slotTop.style.display = "flex";
-      appendLinesToSlot(slotTop, showZh ? zhText : "", "ks-zh-line", zhSize, zhOpts, cfg);
-      appendLinesToSlot(slotBottom, showSrc ? srcText : "", "ks-src-line", srcSize, srcOpts, cfg);
+      appendLinesToSlot(
+        slotTop,
+        showZh ? zhText : "",
+        "ks-zh-line",
+        metrics.zhFontSize,
+        zhOpts,
+        preset,
+        presetKey
+      );
+      appendLinesToSlot(
+        slotBottom,
+        showSrc ? srcText : "",
+        "ks-src-line",
+        metrics.srcFontSize,
+        srcOpts,
+        preset,
+        presetKey
+      );
     }
 
     interactive.classList.add("visible");
@@ -1279,7 +1110,6 @@
     if (type === "LIVE_AUDIO_STATUS") {
       state.liveAudioActive = Boolean(message.active);
       state.liveAudioStatus = String(message.status || "");
-      updateHoverLiveStopButton();
       if (message.error) {
         showToast(String(message.error));
       } else if (message.status) {
@@ -1352,12 +1182,21 @@
   document.addEventListener("fullscreenchange", () => {
     mountOverlayToCorrectParent();
     positionOverlay();
+    renderOverlay();
   });
   document.addEventListener("webkitfullscreenchange", () => {
     mountOverlayToCorrectParent();
     positionOverlay();
+    renderOverlay();
   });
-  window.addEventListener("resize", positionOverlay, { passive: true });
+  window.addEventListener(
+    "resize",
+    () => {
+      positionOverlay();
+      renderOverlay();
+    },
+    { passive: true }
+  );
   window.addEventListener("scroll", positionOverlay, { passive: true });
 
   setInterval(() => {

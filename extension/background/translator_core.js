@@ -48,9 +48,6 @@ export const STYLE_PRESETS = {
     srcOpacity: 82,
     strokeWidth: 1.0,
     fontWeight: 600,
-    lineGap: 8,
-    letterSpacing: 1.5,
-    maxWidthPct: 76,
   },
   classic: {
     label: "经典黄字",
@@ -60,9 +57,6 @@ export const STYLE_PRESETS = {
     srcOpacity: 84,
     strokeWidth: 1.2,
     fontWeight: 600,
-    lineGap: 8,
-    letterSpacing: 1.5,
-    maxWidthPct: 76,
   },
   glass: {
     label: "毛玻璃胶囊",
@@ -72,9 +66,6 @@ export const STYLE_PRESETS = {
     srcOpacity: 82,
     strokeWidth: 0,
     fontWeight: 600,
-    lineGap: 8,
-    letterSpacing: 1.2,
-    maxWidthPct: 78,
   },
   box: {
     label: "Netflix黑底",
@@ -84,9 +75,6 @@ export const STYLE_PRESETS = {
     srcOpacity: 85,
     strokeWidth: 0,
     fontWeight: 600,
-    lineGap: 8,
-    letterSpacing: 1.2,
-    maxWidthPct: 80,
   },
 };
 
@@ -118,19 +106,6 @@ export const DEFAULT_SETTINGS = {
   sourceOnTop: true,
   hideNativeSubtitles: true,
   stylePreset: "cinema",
-  zhFontSize: 28,
-  srcFontSize: 15,
-  zhColor: "#FFFFFF",
-  srcColor: "#E2E8F0",
-  srcOpacity: 82,
-  strokeWidth: 1.0,
-  lineGap: 8,
-  letterSpacing: 1.5,
-  maxWidthPct: 76,
-  fontWeight: 600,
-  bottomOffsetPct: 4,
-  bgOpacity: 0,
-  timeOffsetSec: 0,
 };
 
 const REASONING_PREFIXES = ["gpt-5", "o1", "o3", "o4"];
@@ -212,13 +187,20 @@ const NON_SPEAKER_ZH_PREFIXES = new Set([
   "https",
 ]);
 
+const FOREIGN_PLACEHOLDER_OUT_RE =
+  /^[\[(（【]\s*(?:(?:speaking|speaks|continues|talking|chatting|dialogue|foreign|non-english)\b[^\]）】]*|in\s+[a-z\s\-]+|(?:用)?(?:说)?(?:日|英|韩|法|德|西|西班牙|俄|外|中|粤|泰|意大利|葡萄牙|阿拉伯)语(?:对白|台词|说话|语音|说)?)\s*[\])）】]$/i;
+
+function isForeignPlaceholderOutput(text) {
+  return FOREIGN_PLACEHOLDER_OUT_RE.test(String(text || "").trim());
+}
+
 export function stripTranslatedSpeakerPrefix(text) {
   if (!text) return "";
   return String(text)
     .split("\n")
     .map((rawLine) => {
       const line = rawLine.trim();
-      if (!line) return "";
+      if (!line || isForeignPlaceholderOutput(line)) return "";
       let dashPrefix = "";
       let body = line;
       const dashMatch = line.match(/^([-–—－]\s+)(.+)$/);
@@ -226,7 +208,7 @@ export function stripTranslatedSpeakerPrefix(text) {
         dashPrefix = dashMatch[1];
         body = dashMatch[2].trim();
       }
-      if (!body) return line;
+      if (!body || isForeignPlaceholderOutput(body)) return "";
 
       for (let pass = 0; pass < 2; pass++) {
         // Strip leading bracketed/parenthesized tag only when dialogue text follows.
@@ -282,21 +264,20 @@ export function buildBatchSystemPrompt(settings) {
     "1. 结合 context 中的前几句对白和同一批前后句，补全省略主语与宾语，理顺人物关系、敬语/平语与情绪。",
     "2. 如果一条台词包含多行或多人对话（含换行符 \\n 或以「- 」区分），译文必须保留对应换行与说话人分隔，绝不能把两个人的话揉成一句。",
     "3. 节奏精炼自然（单行通常 4~20 字，避免拖沓长句），去掉句尾多余的「。」，保留必要的「？」「！」。",
-    "4. 遇到纯音乐符号、无意义语气词或（笑）/(BGM) 等舞台提示，保留空字符串 \"\"。",
-    "5. 遇到类似 [speaking Japanese] / [in Spanish] / (speaks French) 等纯外语占位说明，简明译为「（日语对白）」「（西班牙语对白）」等中文提示，不要生硬直译。",
-    "6. 严禁在译文开头输出说话人姓名、角色名或标签（如「麻美：」「约翰：」「（男声）」「[旁白]」等）！即使原文带有听障字幕标注的人名，也必须彻底去掉，只输出台词本身；多人对话仅用「- 」分行区分。",
+    "4. 遇到纯音乐符号、无意义语气词、（笑）/(BGM) 等舞台提示，以及 [speaking Japanese] / [in Spanish] / (speaks French) / [foreign language] 等外语占位标注，一律直接返回空字符串 \"\"，严禁输出「（日语对白）」「（外语对白）」等提示。",
+    "5. 严禁在译文开头输出说话人姓名、角色名或标签（如「麻美：」「约翰：」「（男声）」「[旁白]」等）！即使原文带有听障字幕标注的人名，也必须彻底去掉，只输出台词本身；多人对话仅用「- 」分行区分。",
   ];
 
   if (srcLang === "auto") {
     lines.push(
-      "7. 对白可能混合英语、日语、韩语或其他外语，请根据实际语种统一自然地译成地道" +
+      "6. 对白可能混合英语、日语、韩语或其他外语，请根据实际语种统一自然地译成地道" +
         cfg.targetLanguage +
         "。"
     );
   }
 
   lines.push(
-    "8. 严格按以下 JSON 结构返回，且 id 字段 `i` 必须与输入 items 一一对应、不能漏条或合并：",
+    "7. 严格按以下 JSON 结构返回，且 id 字段 `i` 必须与输入 items 一一对应、不能漏条或合并：",
     '   {"translations":[{"i":12,"t":"译文"}]}'
   );
 

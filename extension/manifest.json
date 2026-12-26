@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "KumoSub — 追剧双语字幕",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "影院级 0 延迟双语字幕：智能跳过预览、预译前方 3 分钟、多服务商预设、持久化缓存与可选实时听译。",
   "permissions": ["storage", "tabCapture", "offscreen"],
   "host_permissions": ["<all_urls>"],
