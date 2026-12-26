@@ -64,6 +64,7 @@
     sourceOnTop: true,
     hideNativeSubtitles: true,
     stylePreset: "cinema",
+    subtitleCenterPct: 20,
   };
 
   const LOOK_AHEAD_SECONDS = 180;
@@ -625,18 +626,14 @@
     style.textContent = `
       .ks-wrap {
         position: fixed;
+        overflow: hidden;
         pointer-events: none;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: flex-end;
         box-sizing: border-box;
-        padding: 0 3%;
         font-family: "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
       }
       .ks-toast {
         position: absolute;
-        bottom: calc(100% + 12px);
+        top: 18px;
         left: 50%;
         transform: translateX(-50%);
         white-space: nowrap;
@@ -654,40 +651,44 @@
       }
       .ks-toast.visible { opacity: 1; }
       .ks-interactive {
-        position: relative;
+        position: absolute;
+        left: 50%;
+        transform: translateX(-50%);
+        height: 0;
         display: none;
-        flex-direction: column;
-        align-items: center;
         pointer-events: none;
         box-sizing: border-box;
       }
       .ks-interactive.visible {
-        display: flex;
+        display: block;
       }
       .ks-box {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
+        position: relative;
         width: 100%;
-        padding: 2px 4px;
+        height: 0;
+        padding: 0;
         text-align: center;
         background: transparent;
         pointer-events: none;
         user-select: none;
       }
       .ks-slot-top {
+        position: absolute;
+        left: 0;
+        width: 100%;
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: flex-end;
-        width: 100%;
       }
       .ks-slot-bottom {
+        position: absolute;
+        left: 0;
+        width: 100%;
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: flex-start;
-        width: 100%;
       }
       .ks-line {
         display: inline-block;
@@ -725,8 +726,8 @@
     box.appendChild(slotTop);
     box.appendChild(slotBottom);
 
-    interactive.appendChild(toast);
     interactive.appendChild(box);
+    wrap.appendChild(toast);
     wrap.appendChild(interactive);
 
     shadow.appendChild(style);
@@ -754,6 +755,12 @@
     }
   }
 
+  function resolveCenterPct(fallbackPct) {
+    const raw = Number(state.settings.subtitleCenterPct);
+    const val = Number.isFinite(raw) ? raw : fallbackPct;
+    return Math.max(8, Math.min(45, Math.round(val)));
+  }
+
   function positionOverlay() {
     const wrap = state.overlayBox;
     if (!wrap) return;
@@ -769,12 +776,16 @@
     }
 
     const metrics = Parsers.computeResponsiveSubtitleMetrics(rect.height);
-    const bottomPx = rect.height * (metrics.bottomOffsetPct / 100);
-    wrap.style.display = "flex";
+    const centerPct = resolveCenterPct(metrics.centerOffsetPct);
+    wrap.style.display = "block";
     wrap.style.left = `${rect.left}px`;
     wrap.style.top = `${rect.top}px`;
     wrap.style.width = `${rect.width}px`;
-    wrap.style.height = `${Math.max(40, rect.height - bottomPx)}px`;
+    wrap.style.height = `${rect.height}px`;
+    if (state.interactiveEl) {
+      state.interactiveEl.style.width = `${metrics.maxWidthPct}%`;
+      state.interactiveEl.style.bottom = `${centerPct}%`;
+    }
   }
 
   function showToast(text) {
@@ -912,6 +923,7 @@
     }
 
     const cfg = state.settings;
+    const centerPct = resolveCenterPct(metrics.centerOffsetPct);
     const presetKey = cfg.stylePreset && STYLE_PRESETS[cfg.stylePreset] ? cfg.stylePreset : "cinema";
     const preset = STYLE_PRESETS[presetKey];
     const showSrc = Boolean(cfg.bilingual) && Boolean(srcText);
@@ -922,6 +934,7 @@
       cfg.bilingual,
       presetKey,
       cfg.sourceOnTop,
+      centerPct,
       metrics.zhFontSize,
       metrics.srcFontSize,
       metrics.lineGap,
@@ -941,7 +954,7 @@
     }
 
     interactive.style.width = `${metrics.maxWidthPct}%`;
-    box.style.gap = `${metrics.lineGap}px`;
+    interactive.style.bottom = `${centerPct}%`;
 
     const scaledStroke = preset.strokeWidth > 0 ? preset.strokeWidth * metrics.strokeScale : 0;
     const zhOpts = {
@@ -966,16 +979,14 @@
       shadow: "0 1px 2px rgba(0, 0, 0, 0.94), 0 2px 6px rgba(0, 0, 0, 0.78)",
     };
 
-    // Fixed-seam dual-slot anchor: bottom slot reserves 2 lines so Line 1 NEVER jumps.
-    const bottomIsZh = Boolean(cfg.sourceOnTop) || !Boolean(cfg.bilingual);
-    const bottomFontPx = bottomIsZh ? metrics.zhFontSize : metrics.srcFontSize;
-    const bottomLineRatio = bottomIsZh ? 1.5 : 1.46;
-    const pillPadPx = preset.bgOpacity > 0 ? 10 : 2;
-    slotBottom.style.minHeight = `${Math.ceil((bottomFontPx * bottomLineRatio + pillPadPx) * 2)}px`;
+    // True center-seam dual-layer anchor: top grows upward, bottom grows downward around seam.
+    const halfGap = Math.max(3, Math.round(metrics.lineGap / 2));
+    slotTop.style.bottom = `${halfGap}px`;
 
     if (!cfg.bilingual) {
       slotTop.style.display = "none";
       slotTop.textContent = "";
+      slotBottom.style.top = `-${Math.round((metrics.zhFontSize * 1.5) / 2)}px`;
       appendLinesToSlot(
         slotBottom,
         showZh ? zhText : "",
@@ -987,6 +998,7 @@
       );
     } else if (cfg.sourceOnTop) {
       slotTop.style.display = "flex";
+      slotBottom.style.top = `${halfGap}px`;
       appendLinesToSlot(
         slotTop,
         showSrc ? srcText : "",
@@ -1007,6 +1019,7 @@
       );
     } else {
       slotTop.style.display = "flex";
+      slotBottom.style.top = `${halfGap}px`;
       appendLinesToSlot(
         slotTop,
         showZh ? zhText : "",

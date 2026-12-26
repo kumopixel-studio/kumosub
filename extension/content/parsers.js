@@ -445,7 +445,7 @@
       lineGap,
       letterSpacing,
       strokeScale,
-      bottomOffsetPct: 6,
+      centerOffsetPct: 20,
       maxWidthPct: 76,
     };
   }

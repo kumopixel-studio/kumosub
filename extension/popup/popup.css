@@ -195,9 +195,28 @@ body {
   cursor: pointer;
 }
 
-.auto-note {
-  font-size: 10.5px;
-  color: #8294b4;
+.range-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  color: #b9c7df;
+  padding-top: 2px;
+}
+
+.range-field input[type="range"] {
+  flex: 1;
+  max-width: 155px;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+
+.reset-chip {
+  cursor: pointer;
+  color: #7dd3fc;
+  text-decoration: underline dotted;
+  font-variant-numeric: tabular-nums;
 }
 
 .field {

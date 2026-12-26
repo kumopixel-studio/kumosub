@@ -1,4 +1,4 @@
-/* KumoSub extension popup logic (ES module): clean single-screen UI, zero sliders. */
+/* KumoSub extension popup logic (ES module): clean single-screen UI with center-seam slider. */
 import { PROVIDER_PRESETS, STYLE_PRESETS } from "../background/translator_core.js";
 
 const USD_TO_CNY = 7.2;
@@ -115,6 +115,12 @@ function updateLiveBar(active, hintText) {
   }
 }
 
+function clampCenterPct(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 20;
+  return Math.max(8, Math.min(45, Math.round(n)));
+}
+
 function readForm() {
   const provider = $("provider").value || "openai";
   const preset = PROVIDER_PRESETS[provider] || PROVIDER_PRESETS.openai;
@@ -131,12 +137,14 @@ function readForm() {
     hideNativeSubtitles: $("hideNativeSubtitles").checked,
     sourceOnTop: $("sourceOnTop").checked,
     stylePreset: activeStylePreset,
+    subtitleCenterPct: clampCenterPct($("subtitleCenterPct").value),
   };
 }
 
 function populateForm(s) {
   const provider = s.provider && PROVIDER_PRESETS[s.provider] ? s.provider : "openai";
   activeStylePreset = s.stylePreset && STYLE_PRESETS[s.stylePreset] ? s.stylePreset : "cinema";
+  const centerPct = clampCenterPct(s.subtitleCenterPct);
 
   $("enabled").checked = Boolean(s.enabled);
   $("provider").value = provider;
@@ -150,6 +158,8 @@ function populateForm(s) {
   $("bilingual").checked = Boolean(s.bilingual);
   $("hideNativeSubtitles").checked = Boolean(s.hideNativeSubtitles);
   $("sourceOnTop").checked = Boolean(s.sourceOnTop);
+  $("subtitleCenterPct").value = String(centerPct);
+  $("centerOffsetVal").textContent = String(centerPct);
   highlightPresets(activeStylePreset);
 }
 
@@ -240,6 +250,21 @@ document.querySelectorAll(".preset-btn").forEach((btn) => {
 
 ["enabled", "bilingual", "hideNativeSubtitles", "sourceOnTop"].forEach((id) => {
   $(id).addEventListener("change", saveAndApply);
+});
+
+$("subtitleCenterPct").addEventListener("input", () => {
+  const val = clampCenterPct($("subtitleCenterPct").value);
+  $("centerOffsetVal").textContent = String(val);
+  sendTab({ type: "SETTINGS_UPDATED", settings: readForm() });
+});
+
+$("subtitleCenterPct").addEventListener("change", saveAndApply);
+
+$("centerOffsetVal").addEventListener("click", (e) => {
+  e.preventDefault();
+  $("subtitleCenterPct").value = "20";
+  $("centerOffsetVal").textContent = "20";
+  saveAndApply();
 });
 
 $("provider").addEventListener("change", () => {

@@ -9,7 +9,7 @@
 **0 延迟追剧双语字幕工具套件 · 浏览器插件（Manifest V3）+ Windows 桌面悬浮窗 + 本地视频一键生成 SRT**
 
 [![CI](https://github.com/kumopixel-studio/kumosub/actions/workflows/ci.yml/badge.svg)](https://github.com/kumopixel-studio/kumosub/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-v1.2.3-18B8C9?style=flat-square)](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.2.3)
+[![Version](https://img.shields.io/badge/version-v1.2.4-18B8C9?style=flat-square)](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.2.4)
 [![Extension](https://img.shields.io/badge/Chrome%20%2F%20Edge-Manifest%20V3-2D5BFF?style=flat-square)](extension/)
 [![Desktop](https://img.shields.io/badge/Windows-Python%203.12%20%2B%20PySide6-3B82F6?style=flat-square)](src/kumosub/)
 [![License](https://img.shields.io/badge/license-MIT-3AD17F?style=flat-square)](LICENSE)
@@ -40,8 +40,8 @@ KumoSub 包含三大核心能力，覆盖追剧、生肉视频与实时直播场
 <table>
   <tr>
     <td align="center" width="38%">
-      <img src="assets/screenshots/extension-popup.png" alt="KumoSub Extension Popup v1.2.3" width="315" /><br />
-      <sub>Chrome / Edge 极简弹窗（自动适配字号与位置、4 套预设、🎙️ 实时听译）</sub>
+      <img src="assets/screenshots/extension-popup.png" alt="KumoSub Extension Popup v1.2.4" width="315" /><br />
+      <sub>Chrome / Edge 极简弹窗（自动字号、字幕中心位置滑块、4 套预设、🎙️ 实时听译）</sub>
     </td>
     <td align="center" width="62%">
       <img src="assets/screenshots/desktop-video-srt.png" alt="KumoSub Local Video to SRT Dialog" width="100%" /><br />
@@ -72,7 +72,7 @@ KumoSub 包含三大核心能力，覆盖追剧、生肉视频与实时直播场
 ### 核心特性
 
 - **Netflix 智能防误触 + 3 分钟限窗预译**：自动跳过 Netflix `/browse`、`/title/...` 预览页及悬停卡片，仅在 `/watch/` 正片真正播放后才开始预译，且每次最多预译前方 3 分钟（拖动进度条立即切窗翻译），告别预览偷跑 Token。
-- **影院级自适应排版 & 固定不跳基线**：字号、行距、字间距与描边按视频高度自动计算（`720p`/`1080p`/全屏无级适配，固定 `6%` 舒适底距，无需手动拖滑块），全程鼠标穿透不挡播放器操作；双槽固定接缝布局保证单行/双行切换第一行绝不乱跳；内置 **影院描边 / 经典黄字 / 毛玻璃胶囊 / Netflix黑底** 四档一键预设。
+- **影院级自适应排版 & 双层中心接缝锚点**：字号、行距、字间距与描边按视频高度自动计算（`720p`/`1080p`/全屏无级适配），双语叠层围绕可调的**垂直中心线**对称展开（上层向上生长、下层向下生长，单/双行切换不乱跳）；弹窗仅保留一枚实时滑块 **`字幕中心位置`**（默认距底 `20%`，范围 `8%–45%`，点击数字一键恢复默认），全程鼠标穿透不挡播放器操作；内置 **影院描边 / 经典黄字 / 毛玻璃胶囊 / Netflix黑底** 四档一键预设。
 - **TTML 智能合并、去人名 & 过滤外语占位**：自动合并同时间戳 `<p>` 节点并去重，去除 SDH 人名标注（`JOHN:`、`麻美：` 等）与译文残留人名；直接跳过并隐藏 `[speaking Japanese]` / `（日语对白）` / `（外语对白）` 等无意义占位提示（开启实时听译时自动以真实语音译文补位）。
 - **可选标签页音频「🎙️ 实时听译」**：增强 `nflxvideo.net` 文本字幕探测；遇到纯音频无字幕或 `[speaking Japanese]` 等未收录外语对白片段时，手动点击弹窗按钮即可捕获当前标签页音频（保持正常播放），直连 OpenAI Realtime API 实时补上中文字幕。
 - **三层字幕捕获 + 本地挂载**：无感拦截 WebVTT、Netflix TTML/XML（支持 `ttp:tickRate` 与振假名 `<rt>` / `tts:ruby="text"` 剥离）、YouTube `json3`、Bilibili BCC JSON 与分段 HLS 字幕；支持导入本地 `.srt` / `.vtt` 与一键导出双语 `.srt`。
@@ -81,7 +81,7 @@ KumoSub 包含三大核心能力，覆盖追剧、生肉视频与实时直播场
 
 ### 安装方式（无需打包 / 无需 `npm install`）
 
-- **方式 A（推荐）**：前往 [GitHub Releases v1.2.3](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.2.3) 下载 `kumosub-extension-v1.2.3.zip` 并解压。
+- **方式 A（推荐）**：前往 [GitHub Releases v1.2.4](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.2.4) 下载 `kumosub-extension-v1.2.4.zip` 并解压。
 - **方式 B**：克隆本仓库，直接使用 `extension/` 目录。
 
 然后：
@@ -141,16 +141,16 @@ assets/
 ├── banner.png / logo.png
 ├── store/                       # Chrome Web Store 宣传图 (1280×800 / 440×280)
 └── screenshots/                 # 插件与桌面端高分截图
-extension/                       # Chrome / Edge MV3 零构建插件 (v1.2.3)
+extension/                       # Chrome / Edge MV3 零构建插件 (v1.2.4)
 ├── background/
 │   ├── cache_db.js              # IndexedDB 持久化缓存 (50,000 条 + 内存回退)
 │   ├── translator_core.js       # 多服务商/样式预设、费用估算与 Realtime 辅助
 │   └── service_worker.js        # 分层缓存、CORS-free API 与实时听译中继
 ├── offscreen/                   # 可选标签页音频捕获 + OpenAI Realtime 实时听译
-├── content/                     # 预览守卫、Netflix TTML 探测、影院级叠层与悬停/拖拽微调
-├── popup/                       # 双 Tab 弹窗（字幕样式实时预览 / 模型配置 / 实时听译）
+├── content/                     # 预览守卫、Netflix TTML 探测与双层中心锚点叠层
+├── popup/                       # 极简单屏弹窗（字幕中心位置、4 套预设、实时听译）
 └── tests/parsers.test.mjs       # Node 内置测试
-src/kumosub/                     # Windows PySide6 桌面端 + 本地视频转 SRT (v1.2.3)
+src/kumosub/                     # Windows PySide6 桌面端 + 本地视频转 SRT (v1.2.4)
 ├── providers.py                 # 服务商预设与 Token / 音频费用估算
 ├── offline_srt.py               # ffmpeg 分片、说话人转写与批量精译
 ├── cli_srt.py                   # kumosub-srt CLI

@@ -418,7 +418,7 @@ test("computeResponsiveSubtitleMetrics scales smoothly and clamps cleanly", () =
   assert.equal(m1080.zhFontSize, 41);
   assert.equal(m1440.zhFontSize, 46);
   assert.ok(m720.srcFontSize >= 13 && m720.srcFontSize < m720.zhFontSize);
-  assert.equal(m720.bottomOffsetPct, 6);
+  assert.equal(m720.centerOffsetPct, 20);
   assert.equal(m720.maxWidthPct, 76);
 });
 

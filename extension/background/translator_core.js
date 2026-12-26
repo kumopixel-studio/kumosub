@@ -106,6 +106,7 @@ export const DEFAULT_SETTINGS = {
   sourceOnTop: true,
   hideNativeSubtitles: true,
   stylePreset: "cinema",
+  subtitleCenterPct: 20,
 };
 
 const REASONING_PREFIXES = ["gpt-5", "o1", "o3", "o4"];

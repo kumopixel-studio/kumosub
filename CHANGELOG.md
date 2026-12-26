@@ -2,6 +2,17 @@
 
 All notable changes to KumoSub are documented in this file.
 
+## [1.2.4] - 2026-12-26
+
+### Added
+- **True Center-Seam Dual-Layer Anchor & Live Position Slider**:
+  - Anchored bilingual subtitles around a zero-height vertical **center seam** (`centerOffsetPct: 20`, setting key `subtitleCenterPct`, range `8%–45%` from the video bottom) so the top layer grows upward above the seam and the bottom layer grows downward below the seam without shifting or clipping; in single-language mode, Line 1 centers on the seam.
+  - Added a single live-updating **`字幕中心位置（距底 20%）`** slider in the popup (`extension/popup/popup.{html,css,js}`) with click-value-to-reset to `20%`, while keeping font sizing automatic and the video overlay 100% click-through (`pointer-events: none`).
+
+### Changed
+- Covered the full video rect with `.ks-wrap` (`overflow: hidden`) and moved `.ks-toast` to the top center of the player (`top: 18px`) so status toasts never collide with subtitles.
+- Refreshed `extension-player.png` and `extension-popup.png`.
+
 ## [1.2.3] - 2026-12-26
 
 ### Changed

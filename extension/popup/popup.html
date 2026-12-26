@@ -50,7 +50,10 @@
           <label><input type="checkbox" id="hideNativeSubtitles" /> 隐藏原字幕</label>
           <label><input type="checkbox" id="sourceOnTop" /> 原文在上</label>
         </div>
-        <div class="auto-note">字号与位置已按播放画面自动适配，无需手动调整</div>
+        <label class="range-field">
+          <span>字幕中心位置（距底 <strong id="centerOffsetVal" class="reset-chip" title="点击恢复默认 20%">20</strong>%）</span>
+          <input type="range" id="subtitleCenterPct" min="8" max="45" step="1" value="20" />
+        </label>
       </section>
 
       <section class="card">
