@@ -1,5 +1,5 @@
 /* KumoSub content script: 3-layer subtitle capture, look-ahead batch pre-translation,
- * collapsible side transcript timeline panel, and fullscreen-safe Shadow DOM overlay.
+ * and fullscreen-safe Shadow DOM bilingual overlay.
  */
 (function () {
   "use strict";
@@ -22,7 +22,6 @@
     bilingual: true,
     sourceOnTop: true,
     hideNativeSubtitles: true,
-    showSidePanel: false,
     zhFontSize: 26,
     srcFontSize: 15,
     bottomOffsetPct: 8,
@@ -69,11 +68,6 @@
     lastError: "",
     lastUrl: location.href,
     usage: { promptTokens: 0, completionTokens: 0, costUsd: 0, cacheHits: 0 },
-    panelOpen: false,
-    panelListSig: "",
-    panelManualScrollUntil: 0,
-    panelProgrammaticScroll: false,
-    activeCueIdsKey: "",
     activeVideo: null,
     videoResizeObserver: null,
     overlayHost: null,
@@ -81,10 +75,6 @@
     toastEl: null,
     toastTimer: null,
     linesEl: null,
-    panelTabEl: null,
-    panelEl: null,
-    panelCountEl: null,
-    panelListEl: null,
     domFallbackTimer: null,
     domLastText: "",
     domHistory: [],
@@ -117,15 +107,6 @@
     if (resp.cacheHits) {
       state.usage.cacheHits += Math.max(0, Number(resp.cacheHits) || 0);
     }
-  }
-
-  function formatClock(sec) {
-    const total = Math.max(0, Math.floor(Number(sec) || 0));
-    const h = Math.floor(total / 3600);
-    const m = Math.floor((total % 3600) / 60);
-    const s = total % 60;
-    const pad = (n) => String(n).padStart(2, "0");
-    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
   }
 
   function sendRuntime(msg) {
@@ -206,7 +187,6 @@
       }
       kickScheduler();
       renderOverlay();
-      renderSidePanel();
     }
     return added;
   }
@@ -220,8 +200,6 @@
     state.retryAfterTs = 0;
     state.lastError = "";
     state.lastRenderedSignature = "";
-    state.panelListSig = "";
-    state.activeCueIdsKey = "";
     state.firstToastShown = false;
     state.domLastText = "";
     state.domTranslated = "";
@@ -229,7 +207,6 @@
     resetUsage();
     updateNativeCaptionHiding();
     renderOverlay();
-    renderSidePanel();
   }
 
   // --- Video discovery & SPA navigation watch ---
@@ -256,16 +233,13 @@
     video.addEventListener("timeupdate", () => {
       if (video === state.activeVideo) {
         renderOverlay();
-        highlightActiveCueInPanel();
         kickScheduler();
       }
     });
     video.addEventListener("seeked", () => {
       if (video === state.activeVideo) {
         state.lastRenderedSignature = "";
-        state.activeCueIdsKey = "";
         renderOverlay();
-        highlightActiveCueInPanel();
         kickScheduler();
       }
     });
@@ -324,7 +298,6 @@
         }
         kickScheduler();
         renderOverlay();
-        renderSidePanel();
       }
     }
   }
@@ -449,7 +422,6 @@
             }
           }
           renderOverlay();
-          renderSidePanel();
         } else if (resp && resp.error) {
           state.lastError = resp.error;
           state.retryAfterTs = Date.now() + 6000;
@@ -491,7 +463,7 @@
     }
   }
 
-  // --- Fullscreen-safe Shadow DOM Overlay + Collapsible Transcript Drawer ---
+  // --- Fullscreen-safe Shadow DOM Overlay ---
   function ensureOverlay() {
     if (state.overlayHost) return state.overlayHost;
     if (!document.documentElement) return null;
@@ -563,166 +535,6 @@
         text-shadow: 0 2px 6px rgba(0, 0, 0, 0.96), 0 0 2px rgba(0, 0, 0, 0.98);
         margin: 1px 0;
       }
-      .ks-panel-tab {
-        position: fixed;
-        pointer-events: auto;
-        display: none;
-        align-items: center;
-        justify-content: center;
-        padding: 10px 7px;
-        writing-mode: vertical-rl;
-        text-orientation: mixed;
-        letter-spacing: 2px;
-        font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif;
-        font-size: 12px;
-        font-weight: 600;
-        color: #E8F1FF;
-        background: rgba(15, 22, 36, 0.82);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        border: 1px solid rgba(56, 189, 248, 0.35);
-        border-right: none;
-        border-radius: 10px 0 0 10px;
-        cursor: pointer;
-        box-shadow: -4px 4px 18px rgba(0, 0, 0, 0.42);
-        transition: background 0.18s ease, border-color 0.18s ease;
-        user-select: none;
-      }
-      .ks-panel-tab:hover {
-        background: rgba(24, 36, 58, 0.94);
-        border-color: rgba(56, 189, 248, 0.72);
-      }
-      .ks-panel-tab.visible {
-        display: flex;
-      }
-      .ks-panel {
-        position: fixed;
-        pointer-events: auto;
-        display: none;
-        flex-direction: column;
-        width: 310px;
-        box-sizing: border-box;
-        font-family: "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
-        background: rgba(11, 16, 28, 0.86);
-        backdrop-filter: blur(16px);
-        -webkit-backdrop-filter: blur(16px);
-        border-left: 1px solid rgba(110, 175, 255, 0.28);
-        border-top: 1px solid rgba(110, 175, 255, 0.18);
-        border-bottom: 1px solid rgba(110, 175, 255, 0.18);
-        border-radius: 10px 0 0 10px;
-        box-shadow: -8px 0 28px rgba(0, 0, 0, 0.48);
-        color: #E8EDF6;
-        overflow: hidden;
-      }
-      .ks-panel.visible {
-        display: flex;
-      }
-      .ks-panel-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 10px 12px;
-        border-bottom: 1px solid rgba(148, 163, 184, 0.18);
-        background: rgba(15, 23, 42, 0.72);
-        flex-shrink: 0;
-      }
-      .ks-panel-title {
-        font-size: 13px;
-        font-weight: 700;
-        color: #F1F5F9;
-        display: flex;
-        align-items: center;
-        gap: 6px;
-      }
-      .ks-panel-count {
-        font-size: 11px;
-        font-weight: 600;
-        color: #7DD3FC;
-        background: rgba(56, 189, 248, 0.14);
-        border: 1px solid rgba(56, 189, 248, 0.30);
-        border-radius: 999px;
-        padding: 1px 7px;
-      }
-      .ks-panel-close {
-        appearance: none;
-        border: 1px solid rgba(148, 163, 184, 0.25);
-        background: rgba(30, 41, 59, 0.7);
-        color: #CBD5E1;
-        width: 24px;
-        height: 24px;
-        border-radius: 6px;
-        font-size: 15px;
-        line-height: 1;
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-      }
-      .ks-panel-close:hover {
-        background: rgba(51, 65, 85, 0.95);
-        color: #FFFFFF;
-      }
-      .ks-panel-list {
-        flex: 1;
-        overflow-y: auto;
-        padding: 6px;
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-      }
-      .ks-panel-list::-webkit-scrollbar {
-        width: 6px;
-      }
-      .ks-panel-list::-webkit-scrollbar-thumb {
-        background: rgba(148, 163, 184, 0.30);
-        border-radius: 999px;
-      }
-      .ks-cue-row {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        padding: 7px 9px;
-        border-radius: 7px;
-        border: 1px solid transparent;
-        background: rgba(255, 255, 255, 0.02);
-        cursor: pointer;
-        text-align: left;
-        transition: background 0.15s ease, border-color 0.15s ease;
-      }
-      .ks-cue-row:hover {
-        background: rgba(56, 189, 248, 0.10);
-        border-color: rgba(56, 189, 248, 0.28);
-      }
-      .ks-cue-row.active {
-        background: rgba(45, 91, 255, 0.24);
-        border-color: rgba(56, 189, 248, 0.65);
-        box-shadow: inset 3px 0 0 #38BDF8;
-      }
-      .ks-cue-time {
-        font-size: 10px;
-        font-weight: 600;
-        color: #7DD3FC;
-        font-variant-numeric: tabular-nums;
-      }
-      .ks-cue-src {
-        font-family: "Yu Gothic UI", "Meiryo", "Microsoft YaHei UI", sans-serif;
-        font-size: 11px;
-        line-height: 1.35;
-        color: rgba(203, 213, 225, 0.88);
-        white-space: pre-line;
-      }
-      .ks-cue-zh {
-        font-size: 12.5px;
-        font-weight: 600;
-        line-height: 1.38;
-        color: #FFFFFF;
-        white-space: pre-line;
-      }
-      .ks-cue-zh.pending {
-        color: #64748B;
-        font-weight: 400;
-        font-style: italic;
-      }
     `;
 
     const wrap = document.createElement("div");
@@ -734,85 +546,16 @@
     wrap.appendChild(toast);
     wrap.appendChild(box);
 
-    // Collapsible right-side Transcript Timeline button & drawer
-    const panelTab = document.createElement("button");
-    panelTab.type = "button";
-    panelTab.className = "ks-panel-tab";
-    panelTab.textContent = "📜 台词";
-    panelTab.title = "展开 / 收起台词时间轴";
-    panelTab.addEventListener("click", (e) => {
-      e.stopPropagation();
-      setSidePanelOpen(!state.panelOpen);
-    });
-
-    const panel = document.createElement("div");
-    panel.className = "ks-panel";
-    panel.addEventListener("click", (e) => e.stopPropagation());
-    panel.addEventListener("dblclick", (e) => e.stopPropagation());
-    panel.addEventListener("wheel", (e) => e.stopPropagation(), { passive: true });
-    panel.addEventListener("keydown", (e) => e.stopPropagation());
-
-    const header = document.createElement("div");
-    header.className = "ks-panel-header";
-    const titleWrap = document.createElement("div");
-    titleWrap.className = "ks-panel-title";
-    const titleText = document.createElement("span");
-    titleText.textContent = "台词时间轴";
-    const countBadge = document.createElement("span");
-    countBadge.className = "ks-panel-count";
-    countBadge.textContent = "0";
-    titleWrap.appendChild(titleText);
-    titleWrap.appendChild(countBadge);
-
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "ks-panel-close";
-    closeBtn.textContent = "×";
-    closeBtn.title = "收起台词本";
-    closeBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      setSidePanelOpen(false);
-    });
-    header.appendChild(titleWrap);
-    header.appendChild(closeBtn);
-
-    const listEl = document.createElement("div");
-    listEl.className = "ks-panel-list";
-    listEl.addEventListener(
-      "scroll",
-      () => {
-        if (state.panelProgrammaticScroll) return;
-        state.panelManualScrollUntil = Date.now() + 4000;
-      },
-      { passive: true }
-    );
-
-    panel.appendChild(header);
-    panel.appendChild(listEl);
-
     shadow.appendChild(style);
     shadow.appendChild(wrap);
-    shadow.appendChild(panelTab);
-    shadow.appendChild(panel);
 
     state.overlayHost = host;
     state.overlayBox = wrap;
     state.linesEl = box;
     state.toastEl = toast;
-    state.panelTabEl = panelTab;
-    state.panelEl = panel;
-    state.panelCountEl = countBadge;
-    state.panelListEl = listEl;
 
     mountOverlayToCorrectParent();
     return host;
-  }
-
-  function setSidePanelOpen(open) {
-    state.panelOpen = Boolean(open);
-    state.panelListSig = "";
-    renderSidePanel();
-    positionOverlay();
   }
 
   function mountOverlayToCorrectParent() {
@@ -827,157 +570,25 @@
 
   function positionOverlay() {
     const wrap = state.overlayBox;
-    const tab = state.panelTabEl;
-    const panel = state.panelEl;
     if (!wrap) return;
     const video = state.activeVideo;
     if (!video || !state.settings.enabled) {
       wrap.style.display = "none";
-      if (tab) tab.classList.remove("visible");
-      if (panel) panel.classList.remove("visible");
       return;
     }
     const rect = video.getBoundingClientRect();
     if (rect.width < 120 || rect.height < 80) {
       wrap.style.display = "none";
-      if (tab) tab.classList.remove("visible");
-      if (panel) panel.classList.remove("visible");
       return;
     }
-
-    const panelAllowed = state.timeline.size > 0 && rect.width >= 360;
-    const drawerWidth = Math.min(310, Math.max(240, Math.floor(rect.width * 0.34)));
-    const reserveRight = panelAllowed && state.panelOpen ? drawerWidth : 0;
 
     const bottomPx =
       rect.height * (Math.max(1, Math.min(35, Number(state.settings.bottomOffsetPct) || 8)) / 100);
     wrap.style.display = "flex";
     wrap.style.left = `${rect.left}px`;
     wrap.style.top = `${rect.top}px`;
-    wrap.style.width = `${Math.max(120, rect.width - reserveRight)}px`;
+    wrap.style.width = `${rect.width}px`;
     wrap.style.height = `${Math.max(40, rect.height - bottomPx)}px`;
-
-    if (tab && panel) {
-      if (!panelAllowed) {
-        tab.classList.remove("visible");
-        panel.classList.remove("visible");
-      } else {
-        const rightEdge = Math.max(0, window.innerWidth - rect.right);
-        if (state.panelOpen) {
-          tab.classList.remove("visible");
-          panel.classList.add("visible");
-          panel.style.width = `${drawerWidth}px`;
-          panel.style.top = `${Math.max(8, rect.top + 8)}px`;
-          panel.style.right = `${rightEdge}px`;
-          panel.style.height = `${Math.max(160, rect.height - 16)}px`;
-        } else {
-          panel.classList.remove("visible");
-          tab.classList.add("visible");
-          tab.style.right = `${rightEdge}px`;
-          tab.style.top = `${Math.max(24, rect.top + rect.height / 2 - 42)}px`;
-        }
-      }
-    }
-  }
-
-  function renderSidePanel() {
-    ensureOverlay();
-    if (!state.panelListEl || !state.panelCountEl) return;
-    positionOverlay();
-    state.panelCountEl.textContent = String(state.timeline.size);
-
-    if (!state.panelOpen || state.timeline.size === 0) return;
-
-    const sig = `${state.timeline.size}|${state.translated.size}|${state.settings.bilingual}|${state.settings.sourceOnTop}`;
-    if (sig === state.panelListSig) {
-      highlightActiveCueInPanel();
-      return;
-    }
-    state.panelListSig = sig;
-
-    const listEl = state.panelListEl;
-    const prevScrollTop = listEl.scrollTop;
-    const frag = document.createDocumentFragment();
-    const cues = state.timeline.all();
-
-    for (let i = 0; i < cues.length; i++) {
-      const cue = cues[i];
-      const row = document.createElement("div");
-      row.className = "ks-cue-row";
-      row.dataset.cueId = String(cue.id);
-      row.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (state.activeVideo) {
-          state.activeVideo.currentTime = Math.max(0, cue.start);
-          state.lastRenderedSignature = "";
-          state.activeCueIdsKey = "";
-          renderOverlay();
-          highlightActiveCueInPanel(true);
-        }
-      });
-
-      const timeEl = document.createElement("div");
-      timeEl.className = "ks-cue-time";
-      timeEl.textContent = formatClock(cue.start);
-      row.appendChild(timeEl);
-
-      const srcEl = document.createElement("div");
-      srcEl.className = "ks-cue-src";
-      srcEl.textContent = cue.text;
-
-      const zhRaw = state.translated.has(cue.id) ? String(state.translated.get(cue.id) || "") : "";
-      const zhEl = document.createElement("div");
-      zhEl.className = zhRaw ? "ks-cue-zh" : "ks-cue-zh pending";
-      zhEl.textContent = zhRaw || (state.translated.has(cue.id) ? "" : "预译中...");
-
-      if (state.settings.sourceOnTop) {
-        row.appendChild(srcEl);
-        if (zhEl.textContent) row.appendChild(zhEl);
-      } else {
-        if (zhEl.textContent) row.appendChild(zhEl);
-        row.appendChild(srcEl);
-      }
-      frag.appendChild(row);
-    }
-
-    listEl.textContent = "";
-    listEl.appendChild(frag);
-    listEl.scrollTop = prevScrollTop;
-    state.activeCueIdsKey = "";
-    highlightActiveCueInPanel();
-  }
-
-  function highlightActiveCueInPanel(forceScroll = false) {
-    if (!state.panelOpen || !state.panelListEl || !state.activeVideo) return;
-    if (state.timeline.size === 0) return;
-
-    const active = state.timeline.getActiveCues(state.activeVideo.currentTime || 0);
-    const ids = active.map((c) => String(c.id));
-    const key = ids.join(",");
-    if (!forceScroll && key === state.activeCueIdsKey) return;
-    state.activeCueIdsKey = key;
-
-    const idSet = new Set(ids);
-    let firstActive = null;
-    const rows = state.panelListEl.querySelectorAll(".ks-cue-row");
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      const matched = idSet.has(row.dataset.cueId);
-      row.classList.toggle("active", matched);
-      if (matched && !firstActive) firstActive = row;
-    }
-
-    if (firstActive && (forceScroll || Date.now() >= state.panelManualScrollUntil)) {
-      state.panelProgrammaticScroll = true;
-      try {
-        firstActive.scrollIntoView({ block: "nearest", behavior: forceScroll ? "auto" : "smooth" });
-      } catch (_) {
-        firstActive.scrollIntoView(false);
-      }
-      setTimeout(() => {
-        state.panelProgrammaticScroll = false;
-      }, 250);
-    }
   }
 
   function showToast(text) {
@@ -1069,7 +680,6 @@
         lastError: state.lastError,
         url: location.href,
         usage: { ...state.usage },
-        panelOpen: state.panelOpen,
       };
       if (window !== window.top && !payload.hasVideo && payload.cueCount === 0) {
         return false;
@@ -1093,7 +703,6 @@
       const prevLang = state.settings.targetLanguage;
       const prevSrcLang = state.settings.sourceLanguage;
       const prevProvider = state.settings.provider;
-      const prevPanel = state.settings.showSidePanel;
       state.settings = { ...DEFAULT_SETTINGS, ...(message.settings || {}) };
 
       state.retryAfterTs = 0;
@@ -1108,27 +717,13 @@
       ) {
         state.translated.clear();
         state.inFlight.clear();
-        state.panelListSig = "";
-      }
-      if (Boolean(state.settings.showSidePanel) !== Boolean(prevPanel)) {
-        state.panelOpen = Boolean(state.settings.showSidePanel);
-        state.panelListSig = "";
       }
       state.lastRenderedSignature = "";
       updateNativeCaptionHiding();
       positionOverlay();
       renderOverlay();
-      renderSidePanel();
       kickScheduler();
       sendResponse({ ok: true });
-      return false;
-    }
-
-    if (type === "TOGGLE_SIDE_PANEL") {
-      const nextOpen =
-        typeof message.open === "boolean" ? message.open : !state.panelOpen;
-      setSidePanelOpen(nextOpen);
-      sendResponse({ ok: true, panelOpen: state.panelOpen });
       return false;
     }
 
@@ -1181,10 +776,8 @@
   sendRuntime({ type: "GET_SETTINGS" }).then((resp) => {
     if (resp && resp.ok && resp.settings) {
       state.settings = { ...DEFAULT_SETTINGS, ...resp.settings };
-      state.panelOpen = Boolean(state.settings.showSidePanel);
       updateNativeCaptionHiding();
       renderOverlay();
-      renderSidePanel();
       kickScheduler();
     }
   });

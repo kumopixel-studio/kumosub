@@ -65,7 +65,6 @@ export const DEFAULT_SETTINGS = {
   bilingual: true,
   sourceOnTop: true,
   hideNativeSubtitles: true,
-  showSidePanel: false,
   zhFontSize: 26,
   srcFontSize: 15,
   bottomOffsetPct: 8,

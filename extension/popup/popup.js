@@ -90,7 +90,6 @@ function readForm() {
     bilingual: $("bilingual").checked,
     hideNativeSubtitles: $("hideNativeSubtitles").checked,
     sourceOnTop: $("sourceOnTop").checked,
-    showSidePanel: $("showSidePanel").checked,
     zhFontSize: Number($("zhFontSize").value) || 26,
     bottomOffsetPct: Number($("bottomOffsetPct").value) || 8,
     bgOpacity: Number($("bgOpacity").value),
@@ -111,7 +110,6 @@ function populateForm(s) {
   $("bilingual").checked = Boolean(s.bilingual);
   $("hideNativeSubtitles").checked = Boolean(s.hideNativeSubtitles);
   $("sourceOnTop").checked = Boolean(s.sourceOnTop);
-  $("showSidePanel").checked = Boolean(s.showSidePanel);
   $("zhFontSize").value = s.zhFontSize || 26;
   $("zhFontVal").textContent = String(s.zhFontSize || 26);
   $("bottomOffsetPct").value = s.bottomOffsetPct || 8;
@@ -135,9 +133,6 @@ async function refreshStatus() {
   if (!status) {
     txt.textContent = "请在普通视频网页中打开本插件";
     return;
-  }
-  if (typeof status.panelOpen === "boolean" && document.activeElement !== $("showSidePanel")) {
-    $("showSidePanel").checked = status.panelOpen;
   }
   if (status.lastError) {
     dot.classList.add("err");
@@ -216,13 +211,6 @@ $("bgOpacity").addEventListener("change", saveAndApply);
 
 ["enabled", "bilingual", "hideNativeSubtitles", "sourceOnTop"].forEach((id) => {
   $(id).addEventListener("change", saveAndApply);
-});
-
-$("showSidePanel").addEventListener("change", async () => {
-  const open = $("showSidePanel").checked;
-  await sendBg({ type: "SAVE_SETTINGS", settings: { showSidePanel: open } });
-  await sendTab({ type: "TOGGLE_SIDE_PANEL", open });
-  refreshStatus();
 });
 
 $("clearCacheBtn").addEventListener("click", async () => {

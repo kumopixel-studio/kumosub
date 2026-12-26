@@ -9,7 +9,7 @@
 **0 延迟追剧双语字幕工具套件 · 浏览器插件（Manifest V3）+ Windows 桌面悬浮窗 + 本地视频一键生成 SRT**
 
 [![CI](https://github.com/kumopixel-studio/kumosub/actions/workflows/ci.yml/badge.svg)](https://github.com/kumopixel-studio/kumosub/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-v1.1.0-18B8C9?style=flat-square)](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.1.0)
+[![Version](https://img.shields.io/badge/version-v1.1.1-18B8C9?style=flat-square)](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.1.1)
 [![Extension](https://img.shields.io/badge/Chrome%20%2F%20Edge-Manifest%20V3-2D5BFF?style=flat-square)](extension/)
 [![Desktop](https://img.shields.io/badge/Windows-Python%203.12%20%2B%20PySide6-3B82F6?style=flat-square)](src/kumosub/)
 [![License](https://img.shields.io/badge/license-MIT-3AD17F?style=flat-square)](LICENSE)
@@ -25,23 +25,23 @@ KumoSub 包含三大核心能力，覆盖追剧、生肉视频与实时直播场
 3. **Windows 桌面实时悬浮窗应用（适合单人网课、播客、会议或无字幕直播）** — 位于 [`src/kumosub/`](src/kumosub/)
 
 > **为什么看多人快节奏日剧推荐浏览器插件？**
-> 抓系统声音实时听译受限于物理因果律 + 日语动词在句尾，永远慢画面 1~3 秒，一到多人抢话就会“张冠李戴”。而浏览器插件直接**预读网页现成的日语 CC 字幕轨道**（或挂载本地 `.srt` / `.vtt`），提前 20~40 句批量精译成地道中国口语再贴回播放器——**0.00 秒严丝合缝对齐画面、分得清多说话人、并支持 IndexedDB 持久化缓存与侧边台词本点哪跳哪**。
+> 抓系统声音实时听译受限于物理因果律 + 日语动词在句尾，永远慢画面 1~3 秒，一到多人抢话就会“张冠李戴”。而浏览器插件直接**预读网页现成的日语 CC 字幕轨道**（或挂载本地 `.srt` / `.vtt`），提前 20~40 句批量精译成地道中国口语再贴回播放器——**0.00 秒严丝合缝对齐画面、分得清多说话人、并支持 IndexedDB 持久化缓存与用量统计**。
 
 ---
 
 ## 📸 界面预览
 
-### 浏览器插件 · 0 延迟双语字幕叠层 + 侧边台词时间轴
+### 浏览器插件 · 0 延迟双语字幕叠层
 <p align="center">
-  <img src="assets/screenshots/extension-player.png" alt="KumoSub Chrome/Edge Extension Player Overlay and Side Timeline" width="100%" />
+  <img src="assets/screenshots/extension-player.png" alt="KumoSub Chrome/Edge Extension Player Overlay" width="100%" />
 </p>
 
 ### 插件弹窗（多服务商预设 + 费用统计）& 桌面端工具
 <table>
   <tr>
     <td align="center" width="38%">
-      <img src="assets/screenshots/extension-popup.png" alt="KumoSub Extension Popup v1.1" width="315" /><br />
-      <sub>Chrome / Edge 弹窗（服务商预设、Token 费用条、侧边台词本）</sub>
+      <img src="assets/screenshots/extension-popup.png" alt="KumoSub Extension Popup v1.1.1" width="315" /><br />
+      <sub>Chrome / Edge 弹窗（服务商预设、Token 费用条、清缓存）</sub>
     </td>
     <td align="center" width="62%">
       <img src="assets/screenshots/desktop-video-srt.png" alt="KumoSub Local Video to SRT Dialog" width="100%" /><br />
@@ -73,14 +73,13 @@ KumoSub 包含三大核心能力，覆盖追剧、生肉视频与实时直播场
 
 - **三层字幕捕获 + 本地挂载**：无感拦截 WebVTT、Netflix TTML/XML（支持 `ttp:tickRate` 与振假名 `<rt>` / `tts:ruby="text"` 剥离）、YouTube `json3`、Bilibili BCC JSON 与分段 HLS 字幕；也支持导入本地 `.srt` / `.vtt` 与一键导出双语 `.srt`。
 - **IndexedDB 持久化缓存（`kumosub_cache_v1`）**：内存 LRU + 本地 IndexedDB（上限 50,000 句），二刷/刷新零重复扣费；弹窗实时显示本集 **Token 用量、预估费用（USD/CNY）与缓存命中数**，支持一键「清缓存」。
-- **可折叠右侧台词时间轴（`📜 台词`）**：Shadow DOM 毛玻璃抽屉，高亮当前播放台词并自动滚动（手动滚动暂停 4s），**点击任意一句直接跳转 `<video>` 进度**。
 - **提前批量精译（Look-Ahead）**：按 `video.currentTime` 提前批量精译接下来 20 句（附带前 6~8 句上下文与剧集背景），拖动进度条立刻优先翻译新画面；内置反硬翻译口语对照示例，保留多说话人 `- ` 换行分隔。
 - **全屏无忧 & 稳健细节**：自动识别 CC 语言轨道切换防混语、API 错误 6s 冷却退避、`ResizeObserver` 视频追踪、嵌入播放器 `iframe` 智能响应优先级、拖动滑块实时生效。
 - **隐私友好**：详见 [PRIVACY.md](PRIVACY.md)——零遥测、无中转服务器，API Key 仅存储在本地。
 
 ### 安装方式（无需打包 / 无需 `npm install`）
 
-- **方式 A（推荐）**：前往 [GitHub Releases v1.1.0](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.1.0) 下载 `kumosub-extension-v1.1.0.zip` 并解压。
+- **方式 A（推荐）**：前往 [GitHub Releases v1.1.1](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.1.1) 下载 `kumosub-extension-v1.1.1.zip` 并解压。
 - **方式 B**：克隆本仓库，直接使用 `extension/` 目录。
 
 然后：
@@ -139,16 +138,16 @@ uv run pytest -v
 assets/
 ├── banner.png / logo.png
 ├── store/                       # Chrome Web Store 宣传图 (1280×800 / 440×280)
-└── screenshots/                 # 插件、侧边台词本与桌面端高分截图
-extension/                       # Chrome / Edge MV3 零构建插件 (v1.1.0)
+└── screenshots/                 # 插件与桌面端高分截图
+extension/                       # Chrome / Edge MV3 零构建插件 (v1.1.1)
 ├── background/
 │   ├── cache_db.js              # IndexedDB 持久化缓存 (50,000 条 + 内存回退)
 │   ├── translator_core.js       # 多服务商预设、费用估算与批量 JSON 精译
 │   └── service_worker.js        # 分层缓存与 CORS-free API 调度
-├── content/                     # page_hook.js / parsers.js / content.js (含侧边台词时间轴)
-├── popup/                       # 深色设置弹窗（服务商预设、费用统计、清缓存、侧边台词本）
+├── content/                     # page_hook.js / parsers.js / content.js
+├── popup/                       # 深色设置弹窗（服务商预设、费用统计、清缓存）
 └── tests/parsers.test.mjs       # Node 内置测试
-src/kumosub/                     # Windows PySide6 桌面端 + 本地视频转 SRT (v1.1.0)
+src/kumosub/                     # Windows PySide6 桌面端 + 本地视频转 SRT (v1.1.1)
 ├── providers.py                 # 服务商预设与 Token / 音频费用估算
 ├── offline_srt.py               # ffmpeg 分片、说话人转写与批量精译
 ├── cli_srt.py                   # kumosub-srt CLI

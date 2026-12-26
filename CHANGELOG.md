@@ -2,6 +2,15 @@
 
 All notable changes to KumoSub are documented in this file.
 
+## [1.1.1] - 2026-12-26
+
+### Removed
+- Removed the collapsible right-side transcript timeline drawer (`📜 台词`) and the `侧边台词本` popup checkbox from the Chrome/Edge extension to keep the player overlay minimal and uncluttered.
+
+### Changed
+- Restored the popup display options row to a clean 3-checkbox single row.
+- Refreshed `assets/screenshots/extension-player.png`, `assets/screenshots/extension-popup.png`, and `assets/store/marquee-1280x800.png` without the side panel.
+
 ## [1.1.0] - 2026-12-26
 
 ### Added
