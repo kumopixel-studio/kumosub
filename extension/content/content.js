@@ -78,6 +78,8 @@
     .player-timedtext svg,
     .player-timedtext img,
     .ytp-caption-window-container,
+    .caption-window,
+    .ytp-caption-segment,
     .atvwebplayersdk-captions-overlay,
     .atvwebplayersdk-captions-text,
     .bpx-player-subtitle-wrap,
@@ -108,18 +110,28 @@
     inFlight: new Set(),
     activeRequests: 0,
     maxConcurrentRequests: 2,
-    captureMode: "idle", // "netflix_manifest" | "network" | "texttrack" | "import" | "dom" | "idle"
+    captureMode: "idle", // "netflix_manifest" | "youtube_direct" | "network" | "texttrack" | "import" | "dom" | "idle"
     lastTrackBaseUrl: "",
     isNetflix: /(^|\.)netflix\.com$/i.test(String(location.hostname || "")),
+    isYouTube: /(^|\.)youtube\.com$/i.test(String(location.hostname || "")),
     netflixWatchId: Parsers.extractNetflixWatchId(location.pathname),
+    youtubeVideoId: Parsers.extractYouTubeVideoId(location.pathname, location.search),
     netflixManifests: new Map(),
     netflixPlayerState: null,
+    youtubeCaptionTracks: [],
+    youtubeActiveTrack: null,
+    youtubePotByVideo: new Map(),
+    youtubeAutoActivatedVideoId: "",
+    youtubeTrackIsAsr: false,
+    youtubeFetchSeq: 0,
+    youtubePendingTrackId: "",
     activeTrackId: "",
     pendingTrackId: "",
     activeTrackLang: "",
     netflixFetchSeq: 0,
     controlsHeightPx: 0,
     controlsObserver: null,
+    controlsObserverTarget: null,
     controlsThrottleTimer: null,
     rafId: null,
     retryAfterTs: 0,
@@ -226,10 +238,139 @@
       syncNetflixManifestTrack();
       return;
     }
+    if (data.source === "KUMOSUB_YOUTUBE_PLAYER_STATE") {
+      const incomingVid = String(data.videoId || "");
+      const currentVid =
+        Parsers.extractYouTubeVideoId(location.pathname, location.search) || state.youtubeVideoId;
+      if (incomingVid && currentVid && incomingVid !== currentVid) {
+        return;
+      }
+      const rawTracks = Array.isArray(data.captionTracks) ? data.captionTracks : [];
+      state.youtubeCaptionTracks = rawTracks
+        .filter((t) => t && t.baseUrl)
+        .map((t) => ({
+          languageCode: String(t.languageCode || "").toLowerCase(),
+          vssId: String(t.vssId || ""),
+          kind: String(t.kind || "").toLowerCase(),
+          isAsr: String(t.kind || "").toLowerCase() === "asr",
+          name: String(t.name || ""),
+          baseUrl: String(t.baseUrl),
+        }));
+      state.youtubeActiveTrack = data.activeTrack || null;
+      syncYouTubeCaptionTrack();
+      return;
+    }
     if (data.source !== "KUMOSUB_SUBTITLE_HOOK") return;
     if (typeof data.body !== "string") return;
+    if (state.isYouTube && data.meta) {
+      if (data.meta.videoId && data.meta.pot) {
+        state.youtubePotByVideo.set(data.meta.videoId, data.meta.pot);
+      }
+      const tlang = String(data.meta.tlang || "").toLowerCase();
+      const targetIsZh = String(state.settings.targetLanguage || "").includes("中文");
+      if (
+        tlang.startsWith("zh") &&
+        targetIsZh &&
+        (state.youtubeCaptionTracks.length > 0 || state.timeline.size > 0)
+      ) {
+        return;
+      }
+      if (data.meta.lang) {
+        state.activeTrackLang = data.meta.lang;
+        state.youtubeTrackIsAsr = Boolean(data.meta.isAsr);
+      }
+    }
     ingestSubtitlePayload(data.body, data.url || "", "network");
   });
+
+  function buildYouTubeJson3Url(baseUrl, videoId) {
+    try {
+      const u = new URL(baseUrl, location.href);
+      if (!u.searchParams.get("fmt")) {
+        u.searchParams.set("fmt", "json3");
+      }
+      const pot = videoId ? state.youtubePotByVideo.get(videoId) : "";
+      if (pot && !u.searchParams.get("pot")) {
+        u.searchParams.set("pot", pot);
+      }
+      return u.toString();
+    } catch (_) {
+      return baseUrl;
+    }
+  }
+
+  function syncYouTubeCaptionTrack() {
+    if (
+      !state.isYouTube ||
+      isPreview() ||
+      state.captureMode === "import" ||
+      isYouTubeAdPlaying()
+    ) {
+      return;
+    }
+    if (!state.youtubeCaptionTracks.length) return;
+    const selected = Parsers.selectBestYouTubeTrack(
+      state.youtubeCaptionTracks,
+      state.youtubeActiveTrack,
+      state.settings
+    );
+    if (!selected) return;
+    const trackKey = selected.vssId || selected.languageCode;
+    if (trackKey && trackKey === state.activeTrackId && state.timeline.size > 0) return;
+    if (trackKey && trackKey === state.youtubePendingTrackId) return;
+
+    const currentVid =
+      Parsers.extractYouTubeVideoId(location.pathname, location.search) || state.youtubeVideoId;
+    const json3Url = buildYouTubeJson3Url(selected.baseUrl, currentVid);
+    const reqSeq = ++state.youtubeFetchSeq;
+    state.youtubePendingTrackId = trackKey;
+
+    sendRuntime({ type: "FETCH_SUBTITLE_URL", urls: [json3Url] }).then((resp) => {
+      if (reqSeq !== state.youtubeFetchSeq) return;
+      state.youtubePendingTrackId = "";
+      if (resp && resp.ok && resp.body) {
+        const cues = Parsers.parseSubtitlePayload(resp.body, resp.url || json3Url);
+        if (cues.length > 0) {
+          resetTimeline("youtube_direct");
+          state.activeTrackId = trackKey;
+          state.activeTrackLang = selected.languageCode || "";
+          state.youtubeTrackIsAsr = Boolean(selected.isAsr);
+          state.timeline.addCues(cues);
+          updateNativeCaptionHiding();
+          state.firstToastShown = true;
+          const asrSuffix = selected.isAsr ? " · 自动" : "";
+          showToast(
+            `已加载 YouTube 字幕 (${selected.languageCode || "auto"}${asrSuffix}) ${state.timeline.size} 条 · 0延迟同步`
+          );
+          kickScheduler();
+          renderOverlay();
+          ensureRafLoop();
+          return;
+        }
+      }
+      // PO-token fallback: ask YouTube player to activate track organically so fetch hook catches it.
+      if (
+        state.settings.hideNativeSubtitles &&
+        currentVid &&
+        state.youtubeAutoActivatedVideoId !== currentVid
+      ) {
+        state.youtubeAutoActivatedVideoId = currentVid;
+        try {
+          window.postMessage(
+            {
+              source: "KUMOSUB_YOUTUBE_ACTIVATE_TRACK",
+              track: {
+                languageCode: selected.languageCode,
+                vssId: selected.vssId,
+                kind: selected.kind,
+              },
+            },
+            "*"
+          );
+        } catch (_) {}
+      }
+    });
+  }
 
   function syncNetflixManifestTrack() {
     if (!state.isNetflix || isPreview() || state.captureMode === "import") return;
@@ -395,21 +536,67 @@
   }
 
   // --- Video discovery & SPA navigation watch ---
+  function visibleViewportArea(rect) {
+    const left = Math.max(0, rect.left);
+    const top = Math.max(0, rect.top);
+    const right = Math.min(window.innerWidth || rect.right, rect.right);
+    const bottom = Math.min(window.innerHeight || rect.bottom, rect.bottom);
+    return Math.max(0, right - left) * Math.max(0, bottom - top);
+  }
+
   function findBestVideo() {
     if (isPreview()) return null;
+    if (state.isYouTube && location.pathname.startsWith("/shorts")) {
+      const activeShortVideo = document.querySelector("ytd-reel-video-renderer[is-active] video");
+      if (activeShortVideo) {
+        const sRect = activeShortVideo.getBoundingClientRect();
+        if (sRect.width >= 160 && sRect.height >= 90) {
+          return activeShortVideo;
+        }
+      }
+    }
     const videos = document.querySelectorAll("video");
     let best = null;
     let bestArea = 0;
     for (let i = 0; i < videos.length; i++) {
       const v = videos[i];
       const rect = v.getBoundingClientRect();
-      const area = Math.max(0, rect.width) * Math.max(0, rect.height);
-      if (area > bestArea && rect.width >= 160 && rect.height >= 90) {
+      if (rect.width < 160 || rect.height < 90) continue;
+      const area = visibleViewportArea(rect);
+      if (area > bestArea) {
         bestArea = area;
         best = v;
       }
     }
     return best;
+  }
+
+  function isYouTubeAdPlaying() {
+    if (!state.isYouTube) return false;
+    return Boolean(
+      document.querySelector(
+        "#movie_player.ad-showing, #movie_player.ad-interrupting, .html5-video-player.ad-showing, .html5-video-player.ad-interrupting"
+      )
+    );
+  }
+
+  function isYouTubeMiniplayer(videoRect) {
+    if (!state.isYouTube || !videoRect) return false;
+    const p = location.pathname;
+    const onWatchLike =
+      p.startsWith("/watch") || p.startsWith("/shorts") || p.startsWith("/live");
+    if (!onWatchLike && document.querySelector("ytd-miniplayer[active]")) {
+      return true;
+    }
+    if (
+      !p.startsWith("/shorts") &&
+      window.innerWidth >= 700 &&
+      videoRect.width < 420 &&
+      videoRect.height < 260
+    ) {
+      return true;
+    }
+    return false;
   }
 
   function bindVideo(video) {
@@ -497,7 +684,8 @@
     if (
       state.captureMode === "import" ||
       state.captureMode === "network" ||
-      state.captureMode === "netflix_manifest"
+      state.captureMode === "netflix_manifest" ||
+      state.captureMode === "youtube_direct"
     ) {
       return;
     }
@@ -532,14 +720,31 @@
 
   function refreshActiveVideo() {
     const nextWatchId = Parsers.extractNetflixWatchId(location.pathname);
-    if (location.href !== state.lastUrl || nextWatchId !== state.netflixWatchId) {
+    const nextYtId = Parsers.extractYouTubeVideoId(location.pathname, location.search);
+    const urlChanged = location.href !== state.lastUrl;
+    const shouldReset = state.isYouTube
+      ? nextYtId !== state.youtubeVideoId || (urlChanged && !nextYtId)
+      : state.isNetflix
+        ? nextWatchId !== state.netflixWatchId || (urlChanged && !nextWatchId)
+        : urlChanged;
+
+    if (urlChanged) {
       state.lastUrl = location.href;
+    }
+
+    if (shouldReset) {
       state.netflixWatchId = nextWatchId;
+      state.youtubeVideoId = nextYtId;
       state.activeTrackId = "";
       state.pendingTrackId = "";
+      state.youtubePendingTrackId = "";
       state.activeTrackLang = "";
+      state.youtubeTrackIsAsr = false;
       state.netflixPlayerState = null;
+      state.youtubeCaptionTracks = [];
+      state.youtubeActiveTrack = null;
       state.netflixFetchSeq++;
+      state.youtubeFetchSeq++;
       stopRafLoop();
       resetTimeline("idle");
       if (state.liveAudioActive) {
@@ -564,8 +769,8 @@
         observeActiveVideo(candidate);
       }
       bindVideo(candidate);
-      if (state.isNetflix) {
-        attachNetflixControlsObserver();
+      if (state.isNetflix || state.isYouTube) {
+        attachControlsObserver();
         refreshControlsHeight();
       }
       if (state.captureMode === "idle" || state.captureMode === "texttrack") {
@@ -613,23 +818,66 @@
     );
   }
 
+  function measureYouTubeControlsHeight(videoRect) {
+    if (!state.isYouTube || !videoRect) return 0;
+    if (location.pathname.startsWith("/shorts")) {
+      const overlay = document.querySelector(
+        "ytd-reel-video-renderer[is-active] .metadata-container, ytd-reel-video-renderer[is-active] ytd-reel-player-overlay-renderer #overlay"
+      );
+      if (!overlay) return 0;
+      const cRect = overlay.getBoundingClientRect();
+      if (cRect.height > 10 && cRect.top < videoRect.bottom) {
+        return Math.max(
+          0,
+          Math.min(Math.round(videoRect.height * 0.36), Math.round(videoRect.bottom - cRect.top))
+        );
+      }
+      return Math.round(videoRect.height * 0.22);
+    }
+    const player =
+      document.getElementById("movie_player") || document.querySelector(".html5-video-player");
+    if (!player || player.classList.contains("ytp-autohide")) return 0;
+    const chrome = player.querySelector(".ytp-chrome-bottom");
+    if (!chrome || !isElementChainVisible(chrome)) return 0;
+    const cRect = chrome.getBoundingClientRect();
+    if (cRect.height <= 10 || cRect.width <= 100 || cRect.top >= videoRect.bottom) return 0;
+    return Math.max(
+      0,
+      Math.min(Math.round(videoRect.height * 0.35), Math.round(videoRect.bottom - cRect.top))
+    );
+  }
+
+  function measurePlayerControlsHeight(videoRect) {
+    if (state.isNetflix) return measureNetflixControlsHeight(videoRect);
+    if (state.isYouTube) return measureYouTubeControlsHeight(videoRect);
+    return 0;
+  }
+
   function refreshControlsHeight() {
-    if (!state.isNetflix || !state.activeVideo) {
+    if ((!state.isNetflix && !state.isYouTube) || !state.activeVideo) {
       state.controlsHeightPx = 0;
       return;
     }
     const rect = state.activeVideo.getBoundingClientRect();
-    const nextH = measureNetflixControlsHeight(rect);
+    const nextH = measurePlayerControlsHeight(rect);
     if (nextH !== state.controlsHeightPx) {
       state.controlsHeightPx = nextH;
       renderOverlay();
     }
   }
 
-  function attachNetflixControlsObserver() {
-    if (!state.isNetflix || state.controlsObserver || typeof MutationObserver !== "function") return;
-    const target = document.querySelector('[data-uia="player"]') || document.body;
-    if (!target) return;
+  function attachControlsObserver() {
+    if ((!state.isNetflix && !state.isYouTube) || typeof MutationObserver !== "function") return;
+    const target = state.isYouTube
+      ? document.getElementById("movie_player") || document.querySelector("ytd-shorts") || document.body
+      : document.querySelector('[data-uia="player"]') || document.body;
+    if (!target || target === state.controlsObserverTarget) return;
+    if (state.controlsObserver) {
+      try {
+        state.controlsObserver.disconnect();
+      } catch (_) {}
+    }
+    state.controlsObserverTarget = target;
     state.controlsObserver = new MutationObserver(() => {
       if (state.controlsThrottleTimer) return;
       state.controlsThrottleTimer = setTimeout(() => {
@@ -737,6 +985,7 @@
     if (!canTranslate()) return;
     if (state.timeline.size === 0) return;
     if (state.captureMode !== "import" && isPreview()) return;
+    if (isYouTubeAdPlaying()) return;
     if (state.activeRequests >= state.maxConcurrentRequests) return;
     if (Date.now() < state.retryAfterTs) return;
 
@@ -1021,13 +1270,20 @@
       return;
     }
     const rect = video.getBoundingClientRect();
-    if (rect.width < 120 || rect.height < 80 || isNetflixMinimizedPostPlay(rect)) {
+    if (
+      rect.width < 120 ||
+      rect.height < 80 ||
+      isNetflixMinimizedPostPlay(rect) ||
+      isYouTubeAdPlaying() ||
+      isYouTubeMiniplayer(rect)
+    ) {
       wrap.style.display = "none";
       return;
     }
 
-    const metrics = Parsers.computeResponsiveSubtitleMetrics(rect.height);
-    const centerPct = resolveCenterPct(metrics.centerOffsetPct);
+    const metrics = Parsers.computeResponsiveSubtitleMetrics(rect.height, rect.width);
+    const baseCenterPct = resolveCenterPct(metrics.centerOffsetPct);
+    const centerPct = metrics.isPortrait ? Math.max(baseCenterPct, metrics.centerOffsetPct) : baseCenterPct;
     wrap.style.display = "block";
     wrap.style.left = `${rect.left}px`;
     wrap.style.top = `${rect.top}px`;
@@ -1113,15 +1369,24 @@
     if (!box || !interactive || !slotTop || !slotBottom) return;
     positionOverlay();
 
-    if (!state.settings.enabled || (isPreview() && state.captureMode !== "import")) {
+    if (
+      !state.settings.enabled ||
+      (isPreview() && state.captureMode !== "import") ||
+      isYouTubeAdPlaying()
+    ) {
       interactive.classList.remove("visible");
       return;
     }
 
     const videoRect = state.activeVideo ? state.activeVideo.getBoundingClientRect() : null;
+    if (videoRect && isYouTubeMiniplayer(videoRect)) {
+      interactive.classList.remove("visible");
+      return;
+    }
     const videoHeight = videoRect ? videoRect.height : 720;
+    const videoWidth = videoRect ? videoRect.width : 1280;
     state.lastVideoHeight = Math.round(videoHeight);
-    const metrics = Parsers.computeResponsiveSubtitleMetrics(videoHeight);
+    const metrics = Parsers.computeResponsiveSubtitleMetrics(videoHeight, videoWidth);
 
     let srcText = "";
     let zhText = "";
@@ -1174,7 +1439,10 @@
     }
 
     const cfg = state.settings;
-    const centerPct = resolveCenterPct(metrics.centerOffsetPct);
+    const baseCenterPct = resolveCenterPct(metrics.centerOffsetPct);
+    const centerPct = metrics.isPortrait
+      ? Math.max(baseCenterPct, metrics.centerOffsetPct)
+      : baseCenterPct;
     const presetKey = cfg.stylePreset && STYLE_PRESETS[cfg.stylePreset] ? cfg.stylePreset : "cinema";
     const preset = STYLE_PRESETS[presetKey];
     const showSrc = Boolean(cfg.bilingual) && Boolean(srcText);
@@ -1188,6 +1456,8 @@
       centerPct,
       state.controlsHeightPx,
       Math.round(videoHeight / 4),
+      Math.round(videoWidth / 8),
+      metrics.isPortrait,
       metrics.zhFontSize,
       metrics.srcFontSize,
       metrics.lineGap,
@@ -1322,6 +1592,7 @@
         translatedCount: state.translated.size,
         captureMode: state.captureMode,
         trackLang: state.activeTrackLang,
+        trackIsAsr: state.youtubeTrackIsAsr,
         lastError: state.lastError,
         url: location.href,
         usage: { ...state.usage },
@@ -1373,6 +1644,14 @@
         state.activeTrackId = "";
         state.pendingTrackId = "";
         syncNetflixManifestTrack();
+      }
+      if (
+        state.isYouTube &&
+        (state.settings.targetLanguage !== prevLang || state.settings.sourceLanguage !== prevSrcLang)
+      ) {
+        state.activeTrackId = "";
+        state.youtubePendingTrackId = "";
+        syncYouTubeCaptionTrack();
       }
       state.lastRenderedSignature = "";
       updateNativeCaptionHiding();
@@ -1453,7 +1732,9 @@
     if (type === "CLEAR_SUBTITLES") {
       state.activeTrackId = "";
       state.pendingTrackId = "";
+      state.youtubePendingTrackId = "";
       state.activeTrackLang = "";
+      state.youtubeTrackIsAsr = false;
       stopRafLoop();
       resetTimeline("idle");
       sendResponse({ ok: true });
@@ -1492,10 +1773,15 @@
     { passive: true }
   );
   window.addEventListener("scroll", positionOverlay, { passive: true });
+  if (state.isYouTube) {
+    window.addEventListener("yt-navigate-finish", () => {
+      refreshActiveVideo();
+    });
+  }
   window.addEventListener(
     "mousemove",
     () => {
-      if (!state.isNetflix || state.controlsThrottleTimer) return;
+      if ((!state.isNetflix && !state.isYouTube) || state.controlsThrottleTimer) return;
       state.controlsThrottleTimer = setTimeout(() => {
         state.controlsThrottleTimer = null;
         refreshControlsHeight();

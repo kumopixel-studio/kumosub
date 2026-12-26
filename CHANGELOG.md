@@ -2,6 +2,16 @@
 
 All notable changes to KumoSub are documented in this file.
 
+## [1.4.0] - 2026-12-26
+
+### Added
+- **YouTube Display & Capture Deep Optimization (`youtube_direct` + ASR Cleanup)**:
+  - Overhauled `parseYouTubeJson3` in `extension/content/parsers.js` to detect auto-generated rolling ASR tracks (`aAppend` / `tOffsetMs`), fold `wWinId` window continuations, clamp overlapping `dDurationMs` durations so rolling lines never stack into duplicates, and merge choppy consecutive fragments (`<= 350ms` gap) into natural single-line phrases.
+  - Added `extractYouTubeVideoId`, `extractYouTubeCaptionTracks`, and `selectBestYouTubeTrack` plus a YouTube-only MAIN-world player bridge (`page_hook.js`) with PO-token (`pot`) caching and organic track activation fallback (`KUMOSUB_YOUTUBE_ACTIVATE_TRACK`) when direct `timedtext` fetches return empty `200`.
+  - Added YouTube ad auto-hide (`.ad-showing` / `.ad-interrupting`), Miniplayer hiding (`ytd-miniplayer[active]`), dynamic `.ytp-chrome-bottom` avoidance (respects `.ytp-autohide`), same-video timestamp-seek safety (`&t=`), and `yt-navigate-finish` SPA syncing.
+  - Added YouTube Shorts support: active-reel targeting (`ytd-reel-video-renderer[is-active] video`), visible viewport intersection scoring in `findBestVideo`, portrait typography/safe-zone metrics in `computeResponsiveSubtitleMetrics(h, w)` (`maxWidthPct: 88`, `centerOffsetPct: 24`), and Shorts overlay avoidance.
+  - Ignored YouTube auto-translated Chinese `tlang=zh*` responses when non-Chinese tracks exist, and added `YouTube直连` + `· 自动` ASR badge to the popup status bar.
+
 ## [1.3.0] - 2026-12-26
 
 ### Added

@@ -44,6 +44,9 @@ const {
   extractNetflixWatchId,
   extractNetflixManifestTracks,
   selectBestNetflixTrack,
+  extractYouTubeVideoId,
+  extractYouTubeCaptionTracks,
+  selectBestYouTubeTrack,
   computeOverlayBottomPx,
   TimelineStore,
 } = require("../content/parsers.js");
@@ -426,6 +429,13 @@ test("computeResponsiveSubtitleMetrics scales smoothly and clamps cleanly", () =
   assert.ok(m720.srcFontSize >= 12 && m720.srcFontSize < m720.zhFontSize);
   assert.equal(m720.centerOffsetPct, 20);
   assert.equal(m720.maxWidthPct, 84);
+  assert.equal(m720.isPortrait, false);
+
+  const mShorts = computeResponsiveSubtitleMetrics(720, 405);
+  assert.equal(mShorts.isPortrait, true);
+  assert.equal(mShorts.zhFontSize, 18);
+  assert.equal(mShorts.maxWidthPct, 88);
+  assert.equal(mShorts.centerOffsetPct, 24);
 });
 
 test("TimelineStore.pickNextBatch honors 3-minute lookAheadSec and seek", () => {
@@ -803,4 +813,130 @@ test("computeOverlayBottomPx lifts smoothly above active Netflix controls bar", 
   });
   assert.equal(visible.lifted, true);
   assert.equal(visible.bottomPx, 207); // 130 + 14 + 60 + 3
+});
+
+test("parseYouTubeJson3 handles ASR wWinId/aAppend, clamps overlaps, and merges choppy fragments", () => {
+  const asrPayload = JSON.stringify({
+    events: [
+      {
+        tStartMs: 1000,
+        dDurationMs: 4000,
+        wWinId: 1,
+        segs: [
+          { utf8: "so", tOffsetMs: 0 },
+          { utf8: " basically", tOffsetMs: 180 },
+        ],
+      },
+      {
+        tStartMs: 1500,
+        dDurationMs: 3500,
+        wWinId: 1,
+        aAppend: 1,
+        segs: [{ utf8: "\nwe need" }],
+      },
+      {
+        tStartMs: 2200,
+        dDurationMs: 3800,
+        wWinId: 1,
+        segs: [
+          { utf8: "to fix this.", tOffsetMs: 0 },
+        ],
+      },
+      {
+        tStartMs: 2600,
+        dDurationMs: 1500,
+        wWinId: 1,
+        segs: [
+          { utf8: "Next line", tOffsetMs: 0 },
+        ],
+      },
+      {
+        tStartMs: 4200,
+        dDurationMs: 1200,
+        wWinId: 1,
+        segs: [
+          { utf8: "continues", tOffsetMs: 0 },
+        ],
+      },
+    ],
+  });
+
+  const cues = parseYouTubeJson3(asrPayload);
+  // 1.0..2.2 "so basically we need" merged with "to fix this." (0ms gap after clamp, <=4.5s) ->
+  // 1.0..2.6 "so basically we need to fix this.", then 2.6..5.4 "Next line continues"!
+  assert.equal(cues.length, 2);
+  assert.equal(cues[0].start, 1.0);
+  assert.equal(cues[0].end, 2.6);
+  assert.equal(cues[0].text, "so basically we need to fix this.");
+  assert.equal(cues[1].start, 2.6);
+  assert.equal(cues[1].end, 5.4);
+  assert.equal(cues[1].text, "Next line continues");
+});
+
+test("extractYouTubeVideoId, extractYouTubeCaptionTracks, and selectBestYouTubeTrack", () => {
+  assert.equal(extractYouTubeVideoId("/watch", "?v=dQw4w9WgXcQ&t=42s"), "dQw4w9WgXcQ");
+  assert.equal(extractYouTubeVideoId("/shorts/abcDEF12345", ""), "abcDEF12345");
+  assert.equal(extractYouTubeVideoId("/live/xyz_987654", ""), "xyz_987654");
+  assert.equal(extractYouTubeVideoId("/embed/1234567890", ""), "1234567890");
+  assert.equal(extractYouTubeVideoId("/", ""), "");
+
+  const pr = {
+    videoDetails: { videoId: "dQw4w9WgXcQ" },
+    captions: {
+      playerCaptionsTracklistRenderer: {
+        captionTracks: [
+          {
+            languageCode: "en",
+            vssId: "a.en",
+            kind: "asr",
+            name: { simpleText: "English (auto-generated)" },
+            baseUrl: "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en&kind=asr",
+          },
+          {
+            languageCode: "en",
+            vssId: ".en",
+            name: { runs: [{ text: "English" }] },
+            baseUrl: "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en",
+          },
+          {
+            languageCode: "zh-Hans",
+            vssId: ".zh-Hans",
+            name: { simpleText: "Chinese (Simplified)" },
+            baseUrl: "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=zh-Hans",
+          },
+        ],
+      },
+    },
+  };
+
+  const extracted = extractYouTubeCaptionTracks(pr);
+  assert.equal(extracted.videoId, "dQw4w9WgXcQ");
+  assert.equal(extracted.tracks.length, 3);
+  assert.equal(extracted.tracks[0].isAsr, true);
+  assert.equal(extracted.tracks[1].isAsr, false);
+  assert.equal(extracted.tracks[1].name, "English");
+
+  // Active Chinese track -> skip target language, prefer manual English over ASR!
+  const pickFromZh = selectBestYouTubeTrack(
+    extracted.tracks,
+    { languageCode: "zh-Hans", vssId: ".zh-Hans" },
+    { sourceLanguage: "auto", targetLanguage: "简体中文" }
+  );
+  assert.equal(pickFromZh.vssId, ".en");
+
+  // Explicit active ASR track chosen by user -> respect exact vssId!
+  const pickUserAsr = selectBestYouTubeTrack(
+    extracted.tracks,
+    { languageCode: "en", vssId: "a.en", kind: "asr" },
+    { sourceLanguage: "auto", targetLanguage: "简体中文" }
+  );
+  assert.equal(pickUserAsr.vssId, "a.en");
+
+  // Active track auto-translated to Chinese (tlang=zh-Hans) -> skip tlang, pick manual English!
+  const pickFromTlang = selectBestYouTubeTrack(
+    extracted.tracks,
+    { languageCode: "en", vssId: ".en", tlang: "zh-Hans" },
+    { sourceLanguage: "auto", targetLanguage: "简体中文" }
+  );
+  assert.equal(pickFromTlang.vssId, ".en");
 });

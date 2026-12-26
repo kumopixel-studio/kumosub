@@ -208,11 +208,13 @@ async function refreshStatus() {
     const modeName =
       {
         netflix_manifest: "奈飞直连",
+        youtube_direct: "YouTube直连",
         network: "轨道拦截",
         texttrack: "原生轨道",
         import: "本地字幕",
       }[status.captureMode] || "时间轴";
-    const langTag = status.trackLang ? ` (${status.trackLang})` : "";
+    const asrLabel = status.trackIsAsr ? " · 自动" : "";
+    const langTag = status.trackLang ? ` (${status.trackLang}${asrLabel})` : "";
     txt.textContent = `已捕获 ${status.cueCount} 条字幕${langTag} · 已预译 ${status.translatedCount} 条 · ${modeName} 0延迟同步`;
     return;
   }

@@ -15,8 +15,11 @@
   const MAX_TEXT_BYTES = 5 * 1024 * 1024;
   const MAX_NFLX_PROBE_BYTES = 2 * 1024 * 1024;
   const IS_NETFLIX = /(^|\.)netflix\.com$/i.test(String(location.hostname || ""));
+  const IS_YOUTUBE = /(^|\.)youtube\.com$/i.test(String(location.hostname || ""));
   const postedManifestSigs = new Set();
+  const lastYouTubePotByVideo = new Map();
   let lastPlayerStateSig = "";
+  let lastYouTubeStateSig = "";
 
   function isNetflixPreviewPage() {
     try {
@@ -73,15 +76,28 @@
   function postSubtitle(url, body) {
     if (isNetflixPreviewPage()) return;
     if (!looksLikeSubtitleBody(body)) return;
+    const urlStr = String(url || "");
+    let meta = null;
+    if (IS_YOUTUBE && /timedtext/i.test(urlStr)) {
+      try {
+        const parsedUrl = new URL(urlStr, location.href);
+        const videoId = parsedUrl.searchParams.get("v") || "";
+        const lang = (parsedUrl.searchParams.get("lang") || "").toLowerCase();
+        const tlang = (parsedUrl.searchParams.get("tlang") || "").toLowerCase();
+        const kind = (parsedUrl.searchParams.get("kind") || "").toLowerCase();
+        const pot = parsedUrl.searchParams.get("pot") || "";
+        if (videoId && pot) lastYouTubePotByVideo.set(videoId, pot);
+        meta = { videoId, lang, tlang, kind, isAsr: kind === "asr", pot };
+      } catch (_) {}
+    }
     try {
-      window.postMessage(
-        {
-          source: "KUMOSUB_SUBTITLE_HOOK",
-          url: String(url || ""),
-          body: body,
-        },
-        "*"
-      );
+      const msg = {
+        source: "KUMOSUB_SUBTITLE_HOOK",
+        url: urlStr,
+        body: body,
+      };
+      if (meta) msg.meta = meta;
+      window.postMessage(msg, "*");
     } catch (_) {
       // Ignore cross-origin or teardown postMessage errors.
     }
@@ -348,5 +364,114 @@
       };
     }
     setInterval(pollNetflixCadmiumState, 600);
+  }
+
+  // --- YouTube-only: player state bridge & PO-token-safe track activation ---
+  function isYouTubeWatchLikePath() {
+    const p = String(location.pathname || "");
+    return (
+      p.startsWith("/watch") ||
+      p.startsWith("/shorts") ||
+      p.startsWith("/live") ||
+      p.startsWith("/embed")
+    );
+  }
+
+  function getActiveYouTubePlayer() {
+    const p = String(location.pathname || "");
+    if (p.startsWith("/shorts")) {
+      return (
+        document.getElementById("shorts-player") ||
+        document.getElementById("movie_player") ||
+        null
+      );
+    }
+    return document.getElementById("movie_player") || null;
+  }
+
+  function pollYouTubePlayerState() {
+    if (!IS_YOUTUBE || !isYouTubeWatchLikePath()) return;
+    try {
+      const player = getActiveYouTubePlayer();
+      const pr =
+        (player && typeof player.getPlayerResponse === "function" && player.getPlayerResponse()) ||
+        window.ytInitialPlayerResponse ||
+        null;
+      if (!pr || typeof pr !== "object") return;
+      const renderer =
+        pr.captions && pr.captions.playerCaptionsTracklistRenderer;
+      const rawTracks =
+        renderer && Array.isArray(renderer.captionTracks) ? renderer.captionTracks : [];
+      const captionTracks = rawTracks
+        .filter(function (t) {
+          return t && t.baseUrl;
+        })
+        .map(function (t) {
+          const nameObj = t.name;
+          const name =
+            typeof nameObj === "string"
+              ? nameObj
+              : (nameObj && nameObj.simpleText) ||
+                (nameObj &&
+                  Array.isArray(nameObj.runs) &&
+                  nameObj.runs.map(function (r) { return (r && r.text) || ""; }).join("")) ||
+                "";
+          return {
+            languageCode: t.languageCode ? String(t.languageCode) : "",
+            vssId: t.vssId ? String(t.vssId) : "",
+            kind: t.kind ? String(t.kind) : "",
+            name: String(name || ""),
+            baseUrl: String(t.baseUrl),
+          };
+        });
+      const videoId = String((pr.videoDetails && pr.videoDetails.videoId) || "");
+      let activeTrack = null;
+      if (player && typeof player.getOption === "function") {
+        const rawOpt = player.getOption("captions", "track");
+        if (rawOpt && typeof rawOpt === "object" && rawOpt.languageCode) {
+          activeTrack = {
+            languageCode: String(rawOpt.languageCode || "").toLowerCase(),
+            vssId: String(rawOpt.vssId || ""),
+            kind: String(rawOpt.kind || "").toLowerCase(),
+            tlang: String(rawOpt.tlang || "").toLowerCase(),
+          };
+        }
+      }
+      const payload = { videoId, captionTracks, activeTrack };
+      const sig = JSON.stringify(payload);
+      if (sig === lastYouTubeStateSig) return;
+      lastYouTubeStateSig = sig;
+      window.postMessage(
+        {
+          source: "KUMOSUB_YOUTUBE_PLAYER_STATE",
+          videoId,
+          captionTracks,
+          activeTrack,
+        },
+        "*"
+      );
+    } catch (_) {}
+  }
+
+  if (IS_YOUTUBE) {
+    window.addEventListener("message", function (event) {
+      if (event.source !== window) return;
+      const data = event.data;
+      if (!data || data.source !== "KUMOSUB_YOUTUBE_ACTIVATE_TRACK" || !data.track) return;
+      try {
+        const player = getActiveYouTubePlayer();
+        if (!player) return;
+        if (typeof player.loadModule === "function") {
+          player.loadModule("captions");
+        }
+        if (typeof player.setOption === "function") {
+          const track = { languageCode: String(data.track.languageCode || "") };
+          if (data.track.vssId) track.vssId = String(data.track.vssId);
+          if (data.track.kind) track.kind = String(data.track.kind);
+          player.setOption("captions", "track", track);
+        }
+      } catch (_) {}
+    });
+    setInterval(pollYouTubePlayerState, 700);
   }
 })();

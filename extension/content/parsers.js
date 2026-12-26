@@ -405,34 +405,153 @@
       return [];
     }
     if (!data || !Array.isArray(data.events)) return [];
-    const cues = [];
+
+    // Detect auto-generated rolling ASR json3 (aAppend or per-word tOffsetMs).
+    let isAsr = false;
+    for (let i = 0; i < data.events.length; i++) {
+      const ev = data.events[i];
+      if (!ev) continue;
+      if (ev.aAppend) {
+        isAsr = true;
+        break;
+      }
+      if (
+        Array.isArray(ev.segs) &&
+        ev.segs.some(function (seg) {
+          return seg && typeof seg.tOffsetMs === "number";
+        })
+      ) {
+        isAsr = true;
+        break;
+      }
+    }
+
+    const rawCues = [];
+    const windows = new Map();
+
     for (let i = 0; i < data.events.length; i++) {
       const ev = data.events[i];
       if (!ev || !Array.isArray(ev.segs)) continue;
-      const textRaw = ev.segs.map(function (seg) {
-        return seg && seg.utf8 ? seg.utf8 : "";
-      }).join("");
-      const text = stripRubyAndTags(textRaw);
-      if (!text) continue;
+      const rawSegText = ev.segs
+        .map(function (seg) {
+          return seg && seg.utf8 ? seg.utf8 : "";
+        })
+        .join("");
+      const winKey = ev.wWinId !== undefined ? ev.wWinId : "__default__";
+      const activeCue = windows.has(winKey) ? windows.get(winKey) : null;
+
+      if (!rawSegText.trim() && !(ev.aAppend && rawSegText.includes("\n") && activeCue)) {
+        continue;
+      }
+
       const startMs = Number(ev.tStartMs);
       if (Number.isNaN(startMs)) continue;
       let durMs = Number(ev.dDurationMs);
       if (Number.isNaN(durMs) || durMs <= 0) {
-        // Fallback to next event start or 3s.
-        const nextEv = data.events[i + 1];
-        if (nextEv && !Number.isNaN(Number(nextEv.tStartMs)) && Number(nextEv.tStartMs) > startMs) {
-          durMs = Math.min(6000, Number(nextEv.tStartMs) - startMs);
-        } else {
-          durMs = 3000;
+        let foundNext = false;
+        for (let k = i + 1; k < data.events.length; k++) {
+          const nextStart = Number(data.events[k] && data.events[k].tStartMs);
+          if (Number.isFinite(nextStart) && nextStart > startMs) {
+            durMs = Math.min(6000, nextStart - startMs);
+            foundNext = true;
+            break;
+          }
         }
+        if (!foundNext) durMs = 3000;
       }
-      cues.push({
-        start: startMs / 1000,
-        end: (startMs + durMs) / 1000,
-        text,
+      const endMs = startMs + durMs;
+
+      if (ev.aAppend && activeCue) {
+        activeCue.rawText += rawSegText;
+        activeCue.endMs = Math.max(activeCue.endMs, endMs);
+        continue;
+      }
+
+      if (activeCue && activeCue.endMs > startMs) {
+        activeCue.endMs = startMs;
+      }
+
+      const entry = { startMs, endMs, rawText: rawSegText, winKey };
+      rawCues.push(entry);
+      windows.set(winKey, entry);
+    }
+
+    const cleaned = [];
+    for (let i = 0; i < rawCues.length; i++) {
+      const r = rawCues[i];
+      if (!(r.endMs > r.startMs)) continue;
+      const text = stripRubyAndTags(r.rawText);
+      if (!text) continue;
+      cleaned.push({ startMs: r.startMs, endMs: r.endMs, text });
+    }
+    cleaned.sort(function (a, b) {
+      if (a.startMs !== b.startMs) return a.startMs - b.startMs;
+      return a.endMs - b.endMs;
+    });
+
+    if (!isAsr) {
+      return cleaned.map(function (c) {
+        return {
+          start: c.startMs / 1000,
+          end: c.endMs / 1000,
+          text: c.text,
+        };
       });
     }
-    return cues;
+
+    // ASR pass 1: clamp any remaining global overlaps so rolling cues never stack.
+    const nonOverlap = [];
+    for (let i = 0; i < cleaned.length; i++) {
+      const cur = cleaned[i];
+      if (nonOverlap.length > 0) {
+        const prev = nonOverlap[nonOverlap.length - 1];
+        if (prev.endMs > cur.startMs) {
+          prev.endMs = cur.startMs;
+          if (prev.endMs <= prev.startMs) {
+            nonOverlap.pop();
+          }
+        }
+      }
+      if (cur.endMs > cur.startMs) {
+        nonOverlap.push(cur);
+      }
+    }
+
+    // ASR pass 2: merge choppy consecutive fragments into natural phrases.
+    const merged = [];
+    for (let i = 0; i < nonOverlap.length; i++) {
+      const cur = nonOverlap[i];
+      if (merged.length > 0) {
+        const prev = merged[merged.length - 1];
+        const gapMs = cur.startMs - prev.endMs;
+        const combinedDurMs = cur.endMs - prev.startMs;
+        const prevEndsSentence = /[.?!。？！…]$/.test(prev.text);
+        const isCjk = CJK_CHAR_RE.test(prev.text + cur.text);
+        const joiner =
+          CJK_END_JOIN_RE.test(prev.text) && CJK_START_JOIN_RE.test(cur.text) ? "" : " ";
+        const candidate = prev.text + joiner + cur.text;
+        const maxLen = isCjk ? 28 : 72;
+        if (
+          gapMs <= 350 &&
+          combinedDurMs <= 4500 &&
+          !prevEndsSentence &&
+          candidate.length <= maxLen
+        ) {
+          prev.text = candidate;
+          prev.endMs = cur.endMs;
+          continue;
+        }
+      }
+      merged.push({ startMs: cur.startMs, endMs: cur.endMs, text: cur.text });
+    }
+
+    return merged.map(function (c) {
+      return {
+        start: c.startMs / 1000,
+        end: c.endMs / 1000,
+        text: c.text,
+      };
+    });
   }
 
   function parseBilibiliJson(jsonText) {
@@ -536,10 +655,13 @@
     return Math.max(min, Math.min(max, val));
   }
 
-  function computeResponsiveSubtitleMetrics(videoHeight) {
+  function computeResponsiveSubtitleMetrics(videoHeight, videoWidth) {
     const rawH = Number(videoHeight);
     const h = Number.isFinite(rawH) && rawH > 0 ? rawH : 720;
-    const zhFontSize = clampNum(18, 36, Math.round(h * 0.031));
+    const rawW = Number(videoWidth);
+    const isPortrait = Number.isFinite(rawW) && rawW > 0 && rawW < h * 0.85;
+    const effH = isPortrait ? Math.min(h, Math.round(rawW * 1.15)) : h;
+    const zhFontSize = clampNum(18, 36, Math.round(effH * 0.031));
     const srcFontSize = clampNum(12, 22, Math.round(zhFontSize * 0.58));
     const lineGap = clampNum(5, 10, Math.round(zhFontSize * 0.24));
     const letterSpacing = Math.round(clampNum(0.6, 1.4, zhFontSize * 0.038) * 10) / 10;
@@ -550,9 +672,126 @@
       lineGap,
       letterSpacing,
       strokeScale,
-      centerOffsetPct: 20,
-      maxWidthPct: 84,
+      centerOffsetPct: isPortrait ? 24 : 20,
+      maxWidthPct: isPortrait ? 88 : 84,
+      isPortrait,
     };
+  }
+
+  function extractYouTubeVideoId(pathname, search) {
+    const path = String(pathname || "");
+    if (path.startsWith("/watch")) {
+      try {
+        const params = new URLSearchParams(String(search || ""));
+        const v = params.get("v");
+        return v ? v.trim() : "";
+      } catch (_) {
+        const m = String(search || "").match(/[?&]v=([A-Za-z0-9_-]{6,})/);
+        return m ? m[1] : "";
+      }
+    }
+    const pm = path.match(/^\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{6,})/i);
+    return pm ? pm[1] : "";
+  }
+
+  function extractYouTubeCaptionTracks(playerResponse) {
+    const renderer =
+      playerResponse &&
+      playerResponse.captions &&
+      playerResponse.captions.playerCaptionsTracklistRenderer;
+    const list = renderer && Array.isArray(renderer.captionTracks) ? renderer.captionTracks : [];
+    const tracks = [];
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (!t || !t.baseUrl) continue;
+      const kind = String(t.kind || "").toLowerCase();
+      const nameObj = t.name;
+      const name =
+        typeof nameObj === "string"
+          ? nameObj
+          : (nameObj && nameObj.simpleText) ||
+            (nameObj &&
+              Array.isArray(nameObj.runs) &&
+              nameObj.runs.map(function (r) { return (r && r.text) || ""; }).join("")) ||
+            "";
+      tracks.push({
+        languageCode: String(t.languageCode || "").toLowerCase(),
+        vssId: String(t.vssId || ""),
+        kind,
+        isAsr: kind === "asr",
+        name: String(name || ""),
+        baseUrl: String(t.baseUrl),
+      });
+    }
+    const videoId = String(
+      (playerResponse && playerResponse.videoDetails && playerResponse.videoDetails.videoId) || ""
+    );
+    return { videoId, tracks };
+  }
+
+  function selectBestYouTubeTrack(tracks, activeTrack, settings) {
+    const valid = (Array.isArray(tracks) ? tracks : []).filter(function (t) {
+      return t && t.baseUrl;
+    });
+    if (valid.length === 0) return null;
+
+    const targetLang = (settings && settings.targetLanguage) || "简体中文";
+    const srcLangCfg = String((settings && settings.sourceLanguage) || "auto").toLowerCase();
+
+    function scoreYt(track, preferKind) {
+      let s = track.isAsr ? 10 : 30;
+      if (preferKind && String(track.kind || "").toLowerCase() === String(preferKind).toLowerCase()) {
+        s += 15;
+      }
+      return s;
+    }
+
+    // Step 1: Respect active non-target track (unless auto-translated to target Chinese).
+    if (
+      activeTrack &&
+      activeTrack.languageCode &&
+      !isTargetChineseLang(activeTrack.languageCode, targetLang) &&
+      !(activeTrack.tlang && isTargetChineseLang(activeTrack.tlang, targetLang))
+    ) {
+      if (activeTrack.vssId) {
+        const exact = valid.find(function (t) {
+          return t.vssId && t.vssId === activeTrack.vssId;
+        });
+        if (exact) return exact;
+      }
+      const actPrimary = primaryLangCode(activeTrack.languageCode);
+      const byLang = valid
+        .filter(function (t) {
+          return primaryLangCode(t.languageCode) === actPrimary;
+        })
+        .sort(function (a, b) {
+          return scoreYt(b, activeTrack.kind) - scoreYt(a, activeTrack.kind);
+        });
+      if (byLang.length > 0) return byLang[0];
+    }
+
+    // Step 2: Explicit sourceLanguage preference (manual non-ASR > ASR).
+    if (srcLangCfg && srcLangCfg !== "auto") {
+      const want = primaryLangCode(srcLangCfg);
+      const matches = valid
+        .filter(function (t) {
+          return primaryLangCode(t.languageCode) === want;
+        })
+        .sort(function (a, b) {
+          return scoreYt(b, "") - scoreYt(a, "");
+        });
+      if (matches.length > 0) return matches[0];
+    }
+
+    // Step 3: Prefer first manual non-target track (non-ASR > ASR).
+    const nonTarget = valid
+      .filter(function (t) {
+        return !isTargetChineseLang(t.languageCode, targetLang);
+      })
+      .sort(function (a, b) {
+        return scoreYt(b, "") - scoreYt(a, "");
+      });
+    return nonTarget.length > 0 ? nonTarget[0] : null;
   }
 
   const NETFLIX_TEXT_PROFILE_ORDER = [
@@ -975,6 +1214,9 @@
     extractNetflixWatchId,
     extractNetflixManifestTracks,
     selectBestNetflixTrack,
+    extractYouTubeVideoId,
+    extractYouTubeCaptionTracks,
+    selectBestYouTubeTrack,
     computeOverlayBottomPx,
     TimelineStore,
   };
