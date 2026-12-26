@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "KumoSub — 追剧双语字幕",
-  "version": "1.1.1",
-  "description": "预读网页日剧/外语字幕轨道并用多服务商 AI（OpenAI/DeepSeek/百炼/Gemini/Ollama）提前批量精译成地道中文口语，含持久化缓存与用量统计。",
-  "permissions": ["storage"],
+  "version": "1.2.0",
+  "description": "影院级 0 延迟双语字幕：智能跳过预览、预译前方 3 分钟、多服务商预设、持久化缓存与可选实时听译。",
+  "permissions": ["storage", "tabCapture", "offscreen"],
   "host_permissions": ["<all_urls>"],
   "icons": {
     "16": "icons/icon16.png",

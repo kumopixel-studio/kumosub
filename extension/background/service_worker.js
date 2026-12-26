@@ -1,4 +1,4 @@
-/* KumoSub MV3 background service worker: storage, layered cache & CORS-free API calls. */
+/* KumoSub MV3 background service worker: storage, layered cache, CORS-free API & live audio relay. */
 import { clearAll, count as countDb, getMany, putMany } from "./cache_db.js";
 import {
   DEFAULT_SETTINGS,
@@ -7,8 +7,16 @@ import {
 } from "./translator_core.js";
 
 const STORAGE_KEY = "kumosub_settings";
+const OFFSCREEN_URL = "offscreen/offscreen.html";
 const translationCache = new Map();
 const MAX_MEMORY_ENTRIES = 6000;
+
+const liveSession = {
+  active: false,
+  tabId: null,
+  status: "",
+  error: "",
+};
 
 async function getSettings() {
   const result = await chrome.storage.local.get(STORAGE_KEY);
@@ -22,11 +30,11 @@ async function saveSettings(partial) {
   await chrome.storage.local.set({ [STORAGE_KEY]: next });
   if (
     partial &&
-    (partial.dramaContext !== undefined && partial.dramaContext !== current.dramaContext ||
-      partial.model !== undefined && partial.model !== current.model ||
-      partial.targetLanguage !== undefined && partial.targetLanguage !== current.targetLanguage ||
-      partial.sourceLanguage !== undefined && partial.sourceLanguage !== current.sourceLanguage ||
-      partial.provider !== undefined && partial.provider !== current.provider)
+    ((partial.dramaContext !== undefined && partial.dramaContext !== current.dramaContext) ||
+      (partial.model !== undefined && partial.model !== current.model) ||
+      (partial.targetLanguage !== undefined && partial.targetLanguage !== current.targetLanguage) ||
+      (partial.sourceLanguage !== undefined && partial.sourceLanguage !== current.sourceLanguage) ||
+      (partial.provider !== undefined && partial.provider !== current.provider))
   ) {
     translationCache.clear();
     await clearAll().catch(() => {});
@@ -46,6 +54,116 @@ function putMemory(key, value) {
     if (firstKey !== undefined) translationCache.delete(firstKey);
   }
   translationCache.set(key, value);
+}
+
+let creatingOffscreen = null;
+async function ensureOffscreenDocument() {
+  if (typeof chrome.runtime.getContexts === "function") {
+    const contexts = await chrome.runtime.getContexts({
+      contextTypes: ["OFFSCREEN_DOCUMENT"],
+      documentUrls: [chrome.runtime.getURL(OFFSCREEN_URL)],
+    });
+    if (contexts && contexts.length > 0) return;
+  }
+  if (!creatingOffscreen) {
+    creatingOffscreen = chrome.offscreen
+      .createDocument({
+        url: OFFSCREEN_URL,
+        reasons: ["USER_MEDIA", "AUDIO_PLAYBACK"],
+        justification: "Live tab audio capture for uncaptioned video subtitle translation.",
+      })
+      .finally(() => {
+        creatingOffscreen = null;
+      });
+  }
+  await creatingOffscreen;
+}
+
+function notifyTab(tabId, payload) {
+  if (tabId == null) return;
+  try {
+    chrome.tabs.sendMessage(tabId, payload, () => {
+      void chrome.runtime.lastError;
+    });
+  } catch (_) {}
+}
+
+async function stopLiveAudio() {
+  const prevTabId = liveSession.tabId;
+  liveSession.active = false;
+  liveSession.tabId = null;
+  liveSession.status = "已停止实时听译";
+  liveSession.error = "";
+  try {
+    await chrome.runtime.sendMessage({ type: "OFFSCREEN_STOP_AUDIO" });
+  } catch (_) {}
+  if (prevTabId != null) {
+    notifyTab(prevTabId, {
+      type: "LIVE_AUDIO_STATUS",
+      active: false,
+      status: liveSession.status,
+      error: "",
+    });
+  }
+  return { ok: true };
+}
+
+async function startLiveAudio(tabId, streamId) {
+  const settings = await getSettings();
+  const provider = String(settings.provider || "openai").trim().toLowerCase();
+  if (provider !== "openai" && provider !== "custom") {
+    return {
+      ok: false,
+      error: "实时听译目前仅支持 OpenAI（或兼容 OpenAI Realtime API 的自定义端点）",
+    };
+  }
+  if (!String(settings.apiKey || "").trim()) {
+    return { ok: false, error: "请先在「模型配置」中填写 OpenAI API Key" };
+  }
+  if (!streamId || tabId == null) {
+    return { ok: false, error: "未能获取标签页音频权限，请在播放页重试" };
+  }
+
+  await ensureOffscreenDocument();
+  liveSession.active = true;
+  liveSession.tabId = tabId;
+  liveSession.status = "正在启动实时听译...";
+  liveSession.error = "";
+
+  const resp = await chrome.runtime.sendMessage({
+    type: "OFFSCREEN_START_AUDIO",
+    tabId,
+    streamId,
+    settings,
+  });
+  if (!resp || !resp.ok) {
+    liveSession.active = false;
+    liveSession.tabId = null;
+    liveSession.error = (resp && resp.error) || "启动实时听译失败";
+    notifyTab(tabId, {
+      type: "LIVE_AUDIO_STATUS",
+      active: false,
+      status: "",
+      error: liveSession.error,
+    });
+    return { ok: false, error: liveSession.error };
+  }
+
+  notifyTab(tabId, {
+    type: "LIVE_AUDIO_STATUS",
+    active: true,
+    status: liveSession.status,
+    error: "",
+  });
+  return { ok: true };
+}
+
+if (chrome.tabs && chrome.tabs.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    if (liveSession.active && liveSession.tabId === tabId) {
+      stopLiveAudio().catch(() => {});
+    }
+  });
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -153,6 +271,51 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       .then((entries) => sendResponse({ ok: true, entries }))
       .catch(() => sendResponse({ ok: true, entries: translationCache.size }));
     return true;
+  }
+
+  if (type === "START_LIVE_AUDIO") {
+    startLiveAudio(message.tabId, message.streamId)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: String((err && err.message) || err) }));
+    return true;
+  }
+
+  if (type === "STOP_LIVE_AUDIO") {
+    stopLiveAudio()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: String((err && err.message) || err) }));
+    return true;
+  }
+
+  if (type === "GET_LIVE_AUDIO_STATUS") {
+    sendResponse({ ok: true, ...liveSession });
+    return false;
+  }
+
+  if (type === "OFFSCREEN_LIVE_UPDATE") {
+    notifyTab(message.tabId, {
+      type: "LIVE_AUDIO_SUBTITLE",
+      sourceText: message.sourceText || "",
+      translatedText: message.translatedText || "",
+      final: Boolean(message.final),
+    });
+    return false;
+  }
+
+  if (type === "OFFSCREEN_LIVE_STATUS") {
+    if (message.tabId != null && (message.tabId === liveSession.tabId || message.active)) {
+      liveSession.active = Boolean(message.active);
+      liveSession.tabId = message.active ? message.tabId : null;
+      liveSession.status = message.status || "";
+      liveSession.error = message.error || "";
+    }
+    notifyTab(message.tabId, {
+      type: "LIVE_AUDIO_STATUS",
+      active: Boolean(message.active),
+      status: message.status || "",
+      error: message.error || "",
+    });
+    return false;
   }
 
   return false;

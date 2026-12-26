@@ -1,8 +1,11 @@
-/* KumoSub extension popup logic (ES module). */
-import { PROVIDER_PRESETS } from "../background/translator_core.js";
+/* KumoSub extension popup logic (ES module): 2-tab style studio + live audio toggle. */
+import { PROVIDER_PRESETS, STYLE_PRESETS } from "../background/translator_core.js";
 
 const USD_TO_CNY = 7.2;
 const $ = (id) => document.getElementById(id);
+
+let activeStylePreset = "cinema";
+let liveAudioActive = false;
 
 function sendBg(msg) {
   return new Promise((resolve) => {
@@ -33,6 +36,34 @@ async function sendTab(msg) {
       resolve(resp || null);
     });
   });
+}
+
+function getTabMediaStreamId(targetTabId) {
+  return new Promise((resolve, reject) => {
+    if (!chrome.tabCapture || typeof chrome.tabCapture.getMediaStreamId !== "function") {
+      reject(new Error("当前浏览器不支持 tabCapture"));
+      return;
+    }
+    chrome.tabCapture.getMediaStreamId({ targetTabId }, (streamId) => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message || "获取音频权限失败"));
+        return;
+      }
+      if (!streamId) {
+        reject(new Error("未获取到标签页音频流"));
+        return;
+      }
+      resolve(streamId);
+    });
+  });
+}
+
+function switchTab(name) {
+  const isStyle = name === "style";
+  $("tabStyleBtn").classList.toggle("active", isStyle);
+  $("tabModelBtn").classList.toggle("active", !isStyle);
+  $("panelStyle").classList.toggle("active", isStyle);
+  $("panelModel").classList.toggle("active", !isStyle);
 }
 
 function updateModelDatalist(providerKey) {
@@ -68,16 +99,100 @@ function formatUsageBar(usage, cacheEntries) {
   const cny = usd * USD_TO_CNY;
   const hits = Math.max(0, Number(u.cacheHits) || 0);
   const usdStr = usd < 0.01 ? usd.toFixed(4) : usd.toFixed(3);
-  const txt = `Token: ${formatTokens(totalTok)} · 约 $${usdStr} (¥${cny.toFixed(2)}) · 缓存命中 ${hits} 句`;
-  $("usageText").textContent = txt;
+  $("usageText").textContent = `Token: ${formatTokens(totalTok)} · 约 $${usdStr} (¥${cny.toFixed(2)}) · 缓存命中 ${hits} 句`;
   if (typeof cacheEntries === "number") {
     $("usageBar").title = `持久化缓存共 ${cacheEntries} 条字幕（点击右侧清缓存）`;
   }
 }
 
+function updateLiveBar(active, hintText) {
+  liveAudioActive = Boolean(active);
+  const btn = $("liveAudioBtn");
+  btn.classList.toggle("active", liveAudioActive);
+  btn.textContent = liveAudioActive ? "⏹ 停止听译" : "🎙️ 实时听译";
+  if (hintText) {
+    $("liveHint").textContent = hintText;
+  } else {
+    $("liveHint").textContent = liveAudioActive
+      ? "正在听译当前标签页音频..."
+      : "无字幕 / 外语片段没字幕？";
+  }
+}
+
+function syncSliderLabels() {
+  $("zhFontVal").textContent = $("zhFontSize").value;
+  $("srcFontVal").textContent = $("srcFontSize").value;
+  $("strokeVal").textContent = $("strokeWidth").value;
+  $("lineGapVal").textContent = $("lineGap").value;
+  $("bottomOffsetVal").textContent = $("bottomOffsetPct").value;
+  $("maxWidthVal").textContent = $("maxWidthPct").value;
+  $("bgOpacityVal").textContent = $("bgOpacity").value;
+  $("srcOpacityVal").textContent = $("srcOpacity").value;
+  const offset = Number($("timeOffsetSec").value) || 0;
+  $("timeOffsetVal").textContent = `${offset > 0 ? "+" : ""}${offset.toFixed(1)}s`;
+}
+
+function highlightPresetAndSwatches(presetKey, zhColor) {
+  document.querySelectorAll(".preset-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.preset === presetKey);
+  });
+  const normColor = String(zhColor || "#FFFFFF").toUpperCase();
+  document.querySelectorAll(".swatch").forEach((sw) => {
+    sw.classList.toggle("active", String(sw.dataset.color || "").toUpperCase() === normColor);
+  });
+}
+
+function renderLivePreview() {
+  const cfg = readForm();
+  const box = $("previewBox");
+  const src = $("previewSrc");
+  const zh = $("previewZh");
+
+  src.style.display = cfg.bilingual ? "block" : "none";
+  if (cfg.sourceOnTop) {
+    box.appendChild(src);
+    box.appendChild(zh);
+  } else {
+    box.appendChild(zh);
+    box.appendChild(src);
+  }
+
+  box.style.gap = `${Math.max(0, Math.round(cfg.lineGap * 0.6))}px`;
+  const strokeW = cfg.strokeWidth > 0 ? `${(cfg.strokeWidth * 1.15).toFixed(1)}px rgba(0,0,0,0.94)` : "0px transparent";
+  const shadow = "0 1px 4px rgba(0,0,0,0.9)";
+
+  src.style.fontSize = `${Math.max(9, Math.round(cfg.srcFontSize * 0.56))}px`;
+  src.style.color = cfg.srcColor;
+  src.style.opacity = String(cfg.srcOpacity / 100);
+  src.style.webkitTextStroke = strokeW;
+  src.style.textShadow = shadow;
+
+  zh.style.fontSize = `${Math.max(12, Math.round(cfg.zhFontSize * 0.56))}px`;
+  zh.style.color = cfg.zhColor;
+  zh.style.webkitTextStroke = strokeW;
+  zh.style.textShadow = shadow;
+
+  if (cfg.bgOpacity <= 0) {
+    box.style.background = "transparent";
+    box.style.backdropFilter = "none";
+    box.style.borderColor = "transparent";
+  } else if (cfg.stylePreset === "glass") {
+    box.style.background = `rgba(12, 16, 26, ${(cfg.bgOpacity / 100).toFixed(2)})`;
+    box.style.backdropFilter = "blur(8px)";
+    box.style.borderColor = "rgba(255,255,255,0.16)";
+  } else {
+    box.style.background = `rgba(10, 12, 18, ${(cfg.bgOpacity / 100).toFixed(2)})`;
+    box.style.backdropFilter = "none";
+    box.style.borderColor = "transparent";
+  }
+
+  highlightPresetAndSwatches(cfg.stylePreset, cfg.zhColor);
+}
+
 function readForm() {
   const provider = $("provider").value || "openai";
   const preset = PROVIDER_PRESETS[provider] || PROVIDER_PRESETS.openai;
+  const stylePresetObj = STYLE_PRESETS[activeStylePreset] || STYLE_PRESETS.cinema;
   return {
     enabled: $("enabled").checked,
     provider,
@@ -90,43 +205,73 @@ function readForm() {
     bilingual: $("bilingual").checked,
     hideNativeSubtitles: $("hideNativeSubtitles").checked,
     sourceOnTop: $("sourceOnTop").checked,
-    zhFontSize: Number($("zhFontSize").value) || 26,
-    bottomOffsetPct: Number($("bottomOffsetPct").value) || 8,
+    stylePreset: activeStylePreset,
+    zhFontSize: Number($("zhFontSize").value) || 30,
+    srcFontSize: Number($("srcFontSize").value) || 17,
+    zhColor: $("zhColor").value || stylePresetObj.zhColor,
+    srcColor: stylePresetObj.srcColor,
+    srcOpacity: Number($("srcOpacity").value) || 88,
+    strokeWidth: Number($("strokeWidth").value),
+    lineGap: Number($("lineGap").value),
+    maxWidthPct: Number($("maxWidthPct").value) || 76,
+    fontWeight: stylePresetObj.fontWeight || 700,
+    bottomOffsetPct: Number($("bottomOffsetPct").value) || 7,
     bgOpacity: Number($("bgOpacity").value),
+    timeOffsetSec: Number($("timeOffsetSec").value) || 0,
   };
 }
 
 function populateForm(s) {
   const provider = s.provider && PROVIDER_PRESETS[s.provider] ? s.provider : "openai";
+  activeStylePreset = s.stylePreset && STYLE_PRESETS[s.stylePreset] ? s.stylePreset : "cinema";
+
   $("enabled").checked = Boolean(s.enabled);
   $("provider").value = provider;
   updateModelDatalist(provider);
   $("apiKey").value = s.apiKey || "";
   $("baseUrl").value = s.baseUrl || PROVIDER_PRESETS[provider].baseUrl || "https://api.openai.com/v1";
   $("model").value = s.model || PROVIDER_PRESETS[provider].defaultModel || "gpt-5.4-mini";
-  $("sourceLanguage").value = s.sourceLanguage || "ja";
+  $("sourceLanguage").value = s.sourceLanguage || "auto";
   $("targetLanguage").value = s.targetLanguage || "简体中文";
   $("dramaContext").value = s.dramaContext || "";
   $("bilingual").checked = Boolean(s.bilingual);
   $("hideNativeSubtitles").checked = Boolean(s.hideNativeSubtitles);
   $("sourceOnTop").checked = Boolean(s.sourceOnTop);
-  $("zhFontSize").value = s.zhFontSize || 26;
-  $("zhFontVal").textContent = String(s.zhFontSize || 26);
-  $("bottomOffsetPct").value = s.bottomOffsetPct || 8;
-  $("bottomOffsetVal").textContent = String(s.bottomOffsetPct || 8);
-  $("bgOpacity").value = s.bgOpacity != null ? s.bgOpacity : 72;
-  $("bgOpacityVal").textContent = String(s.bgOpacity != null ? s.bgOpacity : 72);
+
+  $("zhColor").value = s.zhColor || "#FFFFFF";
+  $("srcOpacity").value = s.srcOpacity != null ? s.srcOpacity : 88;
+  $("zhFontSize").value = s.zhFontSize || 30;
+  $("srcFontSize").value = s.srcFontSize || 17;
+  $("strokeWidth").value = s.strokeWidth != null ? s.strokeWidth : 2;
+  $("lineGap").value = s.lineGap != null ? s.lineGap : 4;
+  $("bottomOffsetPct").value = s.bottomOffsetPct != null ? s.bottomOffsetPct : 7;
+  $("maxWidthPct").value = s.maxWidthPct || 76;
+  $("bgOpacity").value = s.bgOpacity != null ? s.bgOpacity : 0;
+  $("timeOffsetSec").value = s.timeOffsetSec != null ? s.timeOffsetSec : 0;
+
+  syncSliderLabels();
+  renderLivePreview();
 }
 
 async function refreshStatus() {
   const dot = $("statusDot");
   const txt = $("statusText");
-  const [status, stats] = await Promise.all([
+  const [status, stats, live] = await Promise.all([
     sendTab({ type: "GET_PAGE_STATUS" }),
     sendBg({ type: "GET_CACHE_STATS" }),
+    sendBg({ type: "GET_LIVE_AUDIO_STATUS" }),
   ]);
+
   const cacheEntries = stats && stats.ok ? Number(stats.entries) : undefined;
   formatUsageBar(status && status.usage, cacheEntries);
+
+  const isLive = Boolean((live && live.active) || (status && status.liveAudioActive));
+  const liveHint =
+    (live && live.error) ||
+    (live && live.active && live.status) ||
+    (status && status.liveAudioActive && status.liveAudioStatus) ||
+    "";
+  updateLiveBar(isLive, liveHint);
 
   dot.className = "dot";
 
@@ -134,9 +279,18 @@ async function refreshStatus() {
     txt.textContent = "请在普通视频网页中打开本插件";
     return;
   }
+  if (status.isPreviewPage) {
+    txt.textContent = "预览页面已自动静默（打开正片后生效）";
+    return;
+  }
   if (status.lastError) {
     dot.classList.add("err");
     txt.textContent = status.lastError;
+    return;
+  }
+  if (isLive) {
+    dot.classList.add("ok");
+    txt.textContent = liveHint || "实时听译中...";
     return;
   }
   if (status.cueCount > 0) {
@@ -152,14 +306,18 @@ async function refreshStatus() {
   }
   if (status.captureMode === "dom") {
     dot.classList.add("ok");
-    txt.textContent = "DOM 字幕兜底翻译中（建议开启网页日语 CC）";
+    txt.textContent = "DOM 字幕兜底翻译中（建议开启网页 CC）";
     return;
   }
   if (status.hasVideo) {
-    txt.textContent = "已检测到视频 · 等待网页加载 CC 字幕（或导入 .srt/.vtt）";
+    txt.textContent = "已检测到正片 · 播放并开启 CC 后自动预译前方 3 分钟";
     return;
   }
   txt.textContent = "等待播放带字幕的视频...";
+}
+
+async function applyLiveToTab() {
+  await sendTab({ type: "SETTINGS_UPDATED", settings: readForm() });
 }
 
 async function saveAndApply() {
@@ -174,7 +332,77 @@ async function saveAndApply() {
   }
 }
 
-// Bind UI events
+function applyStylePreset(key) {
+  const preset = STYLE_PRESETS[key];
+  if (!preset) return;
+  activeStylePreset = key;
+  $("bgOpacity").value = preset.bgOpacity;
+  $("zhColor").value = preset.zhColor;
+  $("srcOpacity").value = preset.srcOpacity;
+  $("strokeWidth").value = preset.strokeWidth;
+  $("lineGap").value = preset.lineGap;
+  $("maxWidthPct").value = preset.maxWidthPct;
+  syncSliderLabels();
+  renderLivePreview();
+  saveAndApply();
+}
+
+// --- Bind Events ---
+$("tabStyleBtn").addEventListener("click", () => switchTab("style"));
+$("tabModelBtn").addEventListener("click", () => switchTab("model"));
+
+document.querySelectorAll(".preset-btn").forEach((btn) => {
+  btn.addEventListener("click", () => applyStylePreset(btn.dataset.preset));
+});
+
+document.querySelectorAll(".swatch").forEach((sw) => {
+  sw.addEventListener("click", () => {
+    $("zhColor").value = sw.dataset.color;
+    renderLivePreview();
+    saveAndApply();
+  });
+});
+
+$("zhColor").addEventListener("input", () => {
+  renderLivePreview();
+  applyLiveToTab();
+});
+$("zhColor").addEventListener("change", saveAndApply);
+
+[
+  "zhFontSize",
+  "srcFontSize",
+  "srcOpacity",
+  "strokeWidth",
+  "lineGap",
+  "bottomOffsetPct",
+  "maxWidthPct",
+  "bgOpacity",
+  "timeOffsetSec",
+].forEach((id) => {
+  $(id).addEventListener("input", () => {
+    syncSliderLabels();
+    renderLivePreview();
+    applyLiveToTab();
+  });
+  $(id).addEventListener("change", saveAndApply);
+});
+
+$("timeOffsetVal").addEventListener("click", (e) => {
+  e.preventDefault();
+  $("timeOffsetSec").value = "0";
+  syncSliderLabels();
+  renderLivePreview();
+  saveAndApply();
+});
+
+["enabled", "bilingual", "hideNativeSubtitles", "sourceOnTop"].forEach((id) => {
+  $(id).addEventListener("change", () => {
+    renderLivePreview();
+    saveAndApply();
+  });
+});
+
 $("provider").addEventListener("change", () => {
   const key = $("provider").value;
   const preset = PROVIDER_PRESETS[key];
@@ -196,28 +424,41 @@ $("toggleKeyBtn").addEventListener("click", () => {
   }
 });
 
-$("zhFontSize").addEventListener("input", () => {
-  $("zhFontVal").textContent = $("zhFontSize").value;
-});
-$("zhFontSize").addEventListener("change", saveAndApply);
-$("bottomOffsetPct").addEventListener("input", () => {
-  $("bottomOffsetVal").textContent = $("bottomOffsetPct").value;
-});
-$("bottomOffsetPct").addEventListener("change", saveAndApply);
-$("bgOpacity").addEventListener("input", () => {
-  $("bgOpacityVal").textContent = $("bgOpacity").value;
-});
-$("bgOpacity").addEventListener("change", saveAndApply);
-
-["enabled", "bilingual", "hideNativeSubtitles", "sourceOnTop"].forEach((id) => {
-  $(id).addEventListener("change", saveAndApply);
+$("liveAudioBtn").addEventListener("click", async () => {
+  if (liveAudioActive) {
+    await sendBg({ type: "STOP_LIVE_AUDIO" });
+    updateLiveBar(false, "已停止实时听译");
+    refreshStatus();
+    return;
+  }
+  const tab = await getActiveTab();
+  if (!tab || tab.id == null) {
+    updateLiveBar(false, "未找到当前视频标签页");
+    return;
+  }
+  try {
+    updateLiveBar(false, "正在请求标签页音频权限...");
+    const streamId = await getTabMediaStreamId(tab.id);
+    const res = await sendBg({
+      type: "START_LIVE_AUDIO",
+      tabId: tab.id,
+      streamId,
+    });
+    if (!res || !res.ok) {
+      updateLiveBar(false, (res && res.error) || "启动实时听译失败");
+      return;
+    }
+    updateLiveBar(true, "正在连接实时听译...");
+    refreshStatus();
+  } catch (err) {
+    updateLiveBar(false, String((err && err.message) || err));
+  }
 });
 
 $("clearCacheBtn").addEventListener("click", async () => {
-  const resEl = $("testResult");
   await sendBg({ type: "CLEAR_CACHE" });
-  resEl.className = "hint ok";
-  resEl.textContent = "已清空本地翻译缓存";
+  $("fileResult").className = "hint ok";
+  $("fileResult").textContent = "已清空本地翻译缓存";
   refreshStatus();
 });
 
@@ -247,7 +488,7 @@ $("subtitleFile").addEventListener("change", async (e) => {
     filename: file.name,
     content,
   });
-  const resEl = $("testResult");
+  const resEl = $("fileResult");
   if (res && res.ok) {
     resEl.className = "hint ok";
     resEl.textContent = `已挂载 ${res.cueCount} 条字幕`;
@@ -260,7 +501,7 @@ $("subtitleFile").addEventListener("change", async (e) => {
 });
 
 $("exportBtn").addEventListener("click", async () => {
-  const resEl = $("testResult");
+  const resEl = $("fileResult");
   const res = await sendTab({ type: "EXPORT_SRT" });
   if (!res || !res.ok || !res.srt) {
     resEl.className = "hint err";
@@ -285,10 +526,14 @@ $("clearBtn").addEventListener("click", async () => {
   refreshStatus();
 });
 
-// Boot
+// Boot: open Model tab automatically if API key missing (except Ollama).
 sendBg({ type: "GET_SETTINGS" }).then((resp) => {
   if (resp && resp.ok && resp.settings) {
     populateForm(resp.settings);
+    const needsKey =
+      !String(resp.settings.apiKey || "").trim() &&
+      String(resp.settings.provider || "openai").toLowerCase() !== "ollama";
+    switchTab(needsKey ? "model" : "style");
   }
   refreshStatus();
 });

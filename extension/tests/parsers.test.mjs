@@ -10,7 +10,10 @@ import {
 } from "../background/cache_db.js";
 import {
   PROVIDER_PRESETS,
+  STYLE_PRESETS,
   buildBatchRequestBody,
+  buildRealtimeSessionUpdate,
+  buildRealtimeWsUrl,
   effectiveApiKey,
   estimateUsageCostUsd,
   isReasoningModel,
@@ -29,6 +32,9 @@ const {
   parseSubtitlePayload,
   formatSrtTimestamp,
   exportTimelineToSrt,
+  isPreviewPage,
+  shouldStartTranslatingVideo,
+  isForeignLanguagePlaceholder,
   TimelineStore,
 } = require("../content/parsers.js");
 
@@ -352,4 +358,100 @@ test("formatSrtTimestamp and exportTimelineToSrt export bilingual and zh-only SR
   assert.ok(!zhOnly.includes("しょうがないなあ"));
   assert.ok(zhOnly.includes("算了，也没辙"));
   assert.ok(zhOnly.includes("- 没事吧？\n- 嗯"));
+});
+
+test("isPreviewPage, shouldStartTranslatingVideo, and isForeignLanguagePlaceholder", () => {
+  assert.equal(isPreviewPage("www.netflix.com", "/browse"), true);
+  assert.equal(isPreviewPage("www.netflix.com", "/title/81234567"), true);
+  assert.equal(isPreviewPage("www.netflix.com", "/watch/81234567"), false);
+  assert.equal(isPreviewPage("www.youtube.com", "/"), true);
+  assert.equal(isPreviewPage("www.youtube.com", "/watch"), false);
+  assert.equal(isPreviewPage("www.youtube.com", "/shorts/abc"), false);
+  assert.equal(isPreviewPage("example.com", "/drama/ep1"), false);
+
+  assert.equal(
+    shouldStartTranslatingVideo({ width: 200, height: 120, paused: false, readyState: 4, currentTime: 5 }, "network"),
+    false
+  );
+  assert.equal(
+    shouldStartTranslatingVideo({ width: 1280, height: 720, paused: true, readyState: 2, currentTime: 0 }, "network"),
+    false
+  );
+  assert.equal(
+    shouldStartTranslatingVideo({ width: 1280, height: 720, paused: false, readyState: 2, currentTime: 0 }, "network"),
+    true
+  );
+  assert.equal(
+    shouldStartTranslatingVideo({ width: 1280, height: 720, paused: true, readyState: 2, currentTime: 1.2 }, "network"),
+    true
+  );
+  assert.equal(shouldStartTranslatingVideo(null, "import"), true);
+
+  assert.equal(isForeignLanguagePlaceholder("[speaking Japanese]"), true);
+  assert.equal(isForeignLanguagePlaceholder("(in Spanish)"), true);
+  assert.equal(isForeignLanguagePlaceholder("（日语对白）"), true);
+  assert.equal(isForeignLanguagePlaceholder("（说日语）"), true);
+  assert.equal(isForeignLanguagePlaceholder("Hey, wait up!"), false);
+  assert.equal(isForeignLanguagePlaceholder("大丈夫？"), false);
+});
+
+test("TimelineStore.pickNextBatch honors 3-minute lookAheadSec and seek", () => {
+  const store = new TimelineStore();
+  store.addCues([
+    { start: 10, end: 12, text: "near 1" },
+    { start: 120, end: 122, text: "near 2" },
+    { start: 600, end: 602, text: "far future" },
+  ]);
+
+  const batch1 = store.pickNextBatch(0, new Map(), new Set(), 20, 2, 180);
+  assert.ok(batch1);
+  assert.deepEqual(
+    batch1.items.map((x) => x.text),
+    ["near 1", "near 2"]
+  );
+
+  // Mark near cues translated -> nothing left inside 3 min window
+  const translated = new Map([
+    [batch1.items[0].id, "近1"],
+    [batch1.items[1].id, "近2"],
+  ]);
+  assert.equal(store.pickNextBatch(0, translated, new Set(), 20, 2, 180), null);
+
+  // Seek to 590s -> far future cue is immediately inside the 180s window
+  const batch2 = store.pickNextBatch(590, translated, new Set(), 20, 2, 180);
+  assert.ok(batch2);
+  assert.deepEqual(
+    batch2.items.map((x) => x.text),
+    ["far future"]
+  );
+});
+
+test("STYLE_PRESETS and Realtime helpers produce valid GA session config", () => {
+  assert.deepEqual(Object.keys(STYLE_PRESETS), ["cinema", "classic", "glass", "box"]);
+  assert.equal(STYLE_PRESETS.cinema.bgOpacity, 0);
+  assert.equal(STYLE_PRESETS.classic.zhColor, "#FFE875");
+
+  assert.equal(
+    buildRealtimeWsUrl("https://api.openai.com/v1/", "gpt-realtime-2.1-mini"),
+    "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini"
+  );
+
+  const autoCfg = buildRealtimeSessionUpdate({
+    sourceLanguage: "auto",
+    targetLanguage: "简体中文",
+    realtimeModel: "gpt-realtime-2.1-mini",
+    dramaContext: "剧名：重启人生",
+  });
+  assert.equal(autoCfg.type, "session.update");
+  assert.equal(autoCfg.session.type, "realtime");
+  assert.deepEqual(autoCfg.session.output_modalities, ["text"]);
+  assert.equal(autoCfg.session.audio.input.transcription.language, undefined);
+  assert.deepEqual(autoCfg.session.reasoning, { effort: "minimal" });
+  assert.ok(autoCfg.session.instructions.includes("重启人生"));
+
+  const jaCfg = buildRealtimeSessionUpdate({
+    sourceLanguage: "ja",
+    realtimeModel: "gpt-realtime-2.1-mini",
+  });
+  assert.equal(jaCfg.session.audio.input.transcription.language, "ja");
 });

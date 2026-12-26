@@ -1,4 +1,4 @@
-/* KumoSub extension batch fansub translator (pure ES module, Node-testable). */
+/* KumoSub extension batch fansub translator & Realtime helpers (pure ES module, Node-testable). */
 
 export const PROVIDER_PRESETS = {
   openai: {
@@ -39,6 +39,53 @@ export const PROVIDER_PRESETS = {
   },
 };
 
+export const STYLE_PRESETS = {
+  cinema: {
+    label: "影院描边",
+    bgOpacity: 0,
+    zhColor: "#FFFFFF",
+    srcColor: "#E2E8F0",
+    srcOpacity: 88,
+    strokeWidth: 2,
+    fontWeight: 700,
+    lineGap: 4,
+    maxWidthPct: 76,
+  },
+  classic: {
+    label: "经典黄字",
+    bgOpacity: 0,
+    zhColor: "#FFE875",
+    srcColor: "#F1F5F9",
+    srcOpacity: 90,
+    strokeWidth: 2.5,
+    fontWeight: 700,
+    lineGap: 4,
+    maxWidthPct: 76,
+  },
+  glass: {
+    label: "极简毛玻璃",
+    bgOpacity: 48,
+    zhColor: "#FFFFFF",
+    srcColor: "#DCE6F5",
+    srcOpacity: 88,
+    strokeWidth: 1,
+    fontWeight: 700,
+    lineGap: 4,
+    maxWidthPct: 78,
+  },
+  box: {
+    label: "深色底框",
+    bgOpacity: 76,
+    zhColor: "#FFFFFF",
+    srcColor: "#DCE6F5",
+    srcOpacity: 90,
+    strokeWidth: 0.5,
+    fontWeight: 700,
+    lineGap: 4,
+    maxWidthPct: 80,
+  },
+};
+
 export const MODEL_PRICING_PER_1M = {
   "gpt-5.4": { input: 2.5, output: 15.0 },
   "gpt-5.4-mini": { input: 0.75, output: 4.5 },
@@ -59,16 +106,26 @@ export const DEFAULT_SETTINGS = {
   apiKey: "",
   baseUrl: "https://api.openai.com/v1",
   model: "gpt-5.4-mini",
-  sourceLanguage: "ja",
+  realtimeModel: "gpt-realtime-2.1-mini",
+  sourceLanguage: "auto",
   targetLanguage: "简体中文",
   dramaContext: "",
   bilingual: true,
   sourceOnTop: true,
   hideNativeSubtitles: true,
-  zhFontSize: 26,
-  srcFontSize: 15,
-  bottomOffsetPct: 8,
-  bgOpacity: 72,
+  stylePreset: "cinema",
+  zhFontSize: 30,
+  srcFontSize: 17,
+  zhColor: "#FFFFFF",
+  srcColor: "#E2E8F0",
+  srcOpacity: 88,
+  strokeWidth: 2,
+  lineGap: 4,
+  maxWidthPct: 76,
+  fontWeight: 700,
+  bottomOffsetPct: 7,
+  bgOpacity: 0,
+  timeOffsetSec: 0,
 };
 
 const REASONING_PREFIXES = ["gpt-5", "o1", "o3", "o4"];
@@ -83,7 +140,6 @@ export function estimateUsageCostUsd(model, promptTokens = 0, completionTokens =
   if (!key) return 0;
   let pricing = MODEL_PRICING_PER_1M[key] || null;
   if (!pricing) {
-    // Match dated snapshots like "gpt-5.4-mini-2026-01-01" longest-prefix first.
     const prefixes = Object.keys(MODEL_PRICING_PER_1M).sort((a, b) => b.length - a.length);
     for (const prefix of prefixes) {
       if (key.startsWith(`${prefix}-`) || key === prefix) {
@@ -115,13 +171,14 @@ export function normalizedBaseUrl(baseUrl) {
 
 export function buildBatchSystemPrompt(settings) {
   const cfg = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  const srcLang = String(cfg.sourceLanguage || "auto").toLowerCase();
   const langMap = {
     ja: "日语",
     en: "英语",
     ko: "韩语",
     auto: "外语",
   };
-  const langHint = langMap[String(cfg.sourceLanguage || "ja").toLowerCase()] || cfg.sourceLanguage;
+  const langHint = langMap[srcLang] || cfg.sourceLanguage;
 
   const lines = [
     `你是国内顶级${langHint}影视字幕组译者。把一批带序号的台词译成中国人平时脱口而出、看剧一眼就懂的地道${cfg.targetLanguage}字幕，严禁硬翻译和翻译腔。`,
@@ -142,15 +199,120 @@ export function buildBatchSystemPrompt(settings) {
     "2. 如果一条台词包含多行或多人对话（含换行符 \\n 或以「- 」区分），译文必须保留对应换行与说话人分隔，绝不能把两个人的话揉成一句。",
     "3. 节奏精炼自然（单行通常 4~24 字），去掉句尾多余的「。」，保留必要的「？」「！」。",
     "4. 遇到纯音乐符号、无意义语气词或（笑）/(BGM) 等舞台提示，保留空字符串 \"\"。",
-    "5. 严格按以下 JSON 结构返回，且 id 字段 `i` 必须与输入 items 一一对应、不能漏条或合并：",
-    '   {"translations":[{"i":12,"t":"译文"}]}',
+    "5. 遇到类似 [speaking Japanese] / [in Spanish] / (speaks French) 等纯外语占位说明，简明译为「（日语对白）」「（西班牙语对白）」等中文提示，不要生硬直译。",
   ];
+
+  if (srcLang === "auto") {
+    lines.push(
+      "6. 对白可能混合英语、日语、韩语或其他外语，请根据实际语种统一自然地译成地道" +
+        cfg.targetLanguage +
+        "。"
+    );
+  }
+
+  lines.push(
+    "7. 严格按以下 JSON 结构返回，且 id 字段 `i` 必须与输入 items 一一对应、不能漏条或合并：",
+    '   {"translations":[{"i":12,"t":"译文"}]}'
+  );
 
   if (String(cfg.dramaContext || "").trim()) {
     lines.push("", "【剧集背景、角色关系与专有名词】", String(cfg.dramaContext).trim());
   }
 
   return lines.join("\n");
+}
+
+export function buildRealtimeWsUrl(baseUrl, model = "gpt-realtime-2.1-mini") {
+  const raw = normalizedBaseUrl(baseUrl);
+  let url;
+  try {
+    url = new URL(raw);
+  } catch (_) {
+    url = new URL(DEFAULT_SETTINGS.baseUrl);
+  }
+  if (url.protocol === "https:" || url.protocol === "wss:") {
+    url.protocol = "wss:";
+  } else if (url.protocol === "http:" || url.protocol === "ws:") {
+    url.protocol = "ws:";
+  } else {
+    url.protocol = "wss:";
+  }
+  let path = url.pathname.replace(/\/+$/, "");
+  if (!path) path = "/v1";
+  if (!path.endsWith("/realtime")) path = `${path}/realtime`;
+  url.pathname = path;
+  url.search = new URLSearchParams({
+    model: String(model || "gpt-realtime-2.1-mini").trim(),
+  }).toString();
+  url.hash = "";
+  return url.toString();
+}
+
+export function buildRealtimeSystemPrompt(settings) {
+  const cfg = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  const target = cfg.targetLanguage || "简体中文";
+  const lines = [
+    `你是国内顶级影视字幕组听译员。你正在为剧集做实时${target}字幕：直接根据演员声音（无论英语、日语、韩语或其他语言）的语气、性别与情绪意译成中国人看剧一眼就懂的地道${target}口语，严禁硬翻译和翻译腔。`,
+    "",
+    "【铁律】",
+    "1. 只输出译文本身：不要引号、序号、注释、括号说明或原话。",
+    "2. 节奏精炼自然（通常 4~22 字），去掉句尾多余的「。」，保留必要的「？」「！」。",
+    "3. 绝对禁止回答、附和或与剧中角色对话！不要扮演助手。",
+    "4. 遇到纯背景音乐、沉默、笑声、喘息等无对白音频时，只输出空字符串，严禁编造台词或输出「[音乐]」「（笑）」。",
+  ];
+  if (String(cfg.dramaContext || "").trim()) {
+    lines.push("", "【剧集背景、角色关系与专有名词】", String(cfg.dramaContext).trim());
+  }
+  return lines.join("\n");
+}
+
+export function buildRealtimeSessionUpdate(settings) {
+  const cfg = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  const model = String(cfg.realtimeModel || "gpt-realtime-2.1-mini").trim();
+  const lang = String(cfg.sourceLanguage || "auto").trim().toLowerCase();
+
+  const transcription = {
+    model: "gpt-realtime-whisper",
+    delay: "minimal",
+  };
+  if (lang && lang !== "auto") {
+    transcription.language = lang;
+  }
+
+  const session = {
+    type: "realtime",
+    output_modalities: ["text"],
+    max_output_tokens: 120,
+    instructions: buildRealtimeSystemPrompt(cfg),
+    truncation: {
+      type: "retention_ratio",
+      retention_ratio: 0.6,
+      token_limits: { post_instructions: 4000 },
+    },
+    audio: {
+      input: {
+        format: { type: "audio/pcm", rate: 24000 },
+        transcription,
+        turn_detection: {
+          type: "server_vad",
+          threshold: 0.45,
+          prefix_padding_ms: 200,
+          silence_duration_ms: 260,
+          create_response: true,
+          interrupt_response: false,
+        },
+      },
+    },
+  };
+
+  if (model.includes("2.1")) {
+    session.reasoning = { effort: "minimal" };
+  }
+
+  return {
+    type: "session.update",
+    session,
+  };
 }
 
 export function buildBatchRequestBody(settings, items, context = []) {
@@ -176,7 +338,6 @@ export function buildBatchRequestBody(settings, items, context = []) {
   };
 
   if (isReasoningModel(model)) {
-    // Prevent hidden reasoning tokens from adding latency or wasting output budget.
     body.reasoning_effort = "none";
   } else {
     body.temperature = 0.2;
@@ -189,7 +350,6 @@ export function parseBatchTranslationResponse(rawContent, expectedIds = []) {
   let text = String(rawContent || "").trim();
   if (!text) return {};
 
-  // Strip optional markdown code fences if a custom compatible endpoint wraps JSON.
   const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenceMatch) {
     text = fenceMatch[1].trim();
@@ -199,7 +359,6 @@ export function parseBatchTranslationResponse(rawContent, expectedIds = []) {
   try {
     parsed = JSON.parse(text);
   } catch (_) {
-    // Try extracting the outermost JSON object.
     const start = text.indexOf("{");
     const end = text.lastIndexOf("}");
     if (start !== -1 && end > start) {
@@ -309,7 +468,6 @@ export async function translateBatch(settings, items, context = [], fetchImpl = 
         reqBody.response_format &&
         /response_format|json_object/i.test(errText)
       ) {
-        // Some OpenAI-compatible gateways/local models reject response_format.
         droppedResponseFormat = true;
         delete reqBody.response_format;
         continue;

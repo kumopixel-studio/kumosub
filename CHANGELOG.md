@@ -2,6 +2,27 @@
 
 All notable changes to KumoSub are documented in this file.
 
+## [1.2.0] - 2026-12-26
+
+### Added
+- **Smart Netflix Preview Guard & Bounded 3-Minute Look-Ahead**:
+  - Added `isPreviewPage`, `shouldStartTranslatingVideo`, and `isForeignLanguagePlaceholder` in `extension/content/parsers.js`.
+  - Automatically stays silent on Netflix browse/hover preview pages (`/browse`, `/title/...`, etc.) and only activates on `/watch/` after playback starts.
+  - Capped look-ahead batch pre-translation to 180 seconds ahead (`lookAheadSec = 180`) to avoid burning tokens on previews or unwatched endings; seeking translates the new window immediately.
+- **Improved Netflix TTML Interception & Optional Tab Audio Live Listen (`🎙️ 实时听译`)**:
+  - Enhanced `page_hook.js` to probe small `nflxvideo.net` text/octet-stream responses (checking the first 32 bytes for `<` or `WEBVTT` before decoding).
+  - Added MV3 `tabCapture` + `offscreen` (`extension/offscreen/{offscreen.html,offscreen.js,pcm_processor.js}`) live audio translation using OpenAI Realtime API (`gpt-realtime-2.1-mini`), keeping tab playback audible and automatically overlaying live Chinese subtitles when a video has no captions or hits `[speaking Japanese]` / `[in Spanish]` placeholders.
+  - Added mixed-language `auto` prompt guidance and concise foreign-language placeholder localization in `translator_core.js`.
+- **Cinema-Grade Subtitle Rendering & Live Adjustment**:
+  - Four one-click style presets: **影院描边** (`cinema`, default borderless outer stroke), **经典黄字** (`classic`), **极简毛玻璃** (`glass`), and **深色底框** (`box`).
+  - Uses `paint-order: stroke fill`, balanced line wrapping (`text-wrap: balance`), customizable font sizes, colors, source opacity, stroke width, line gap, max width, backdrop opacity, and subtitle time offset (`-5.0s ~ +5.0s`).
+  - Added fullscreen-safe hover quick-adjust pill (`A-` / `A+` / `样式` / `双语` / `⏹ 停听译`) and vertical drag-to-reposition directly on the subtitle overlay without pausing playback.
+  - Redesigned the popup into a compact 2-tab layout (**字幕样式** with live miniature preview + **模型配置**), auto-opening `模型配置` when no API key is configured.
+
+### Changed
+- Added `tabCapture` and `offscreen` permissions to `extension/manifest.json` and documented them in [PRIVACY.md](PRIVACY.md).
+- Default `sourceLanguage` changed to `"auto"` (mixed multi-language dialogue) and default style switched to borderless `cinema` preset.
+
 ## [1.1.1] - 2026-12-26
 
 ### Removed

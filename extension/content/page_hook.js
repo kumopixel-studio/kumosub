@@ -1,6 +1,7 @@
 /* KumoSub MAIN-world subtitle network interceptor.
  * Safely intercepts text subtitle responses (WebVTT, TTML/XML, YouTube json3,
  * Bilibili BCC, SRT) without cloning binary video/audio/image fetches.
+ * Skips Netflix non-/watch browse & hover-preview pages to prevent wasted loads.
  */
 (function () {
   "use strict";
@@ -12,6 +13,45 @@
   const BINARY_CT_RE = /^(?:video|audio|image|font)\//i;
   const SUBTITLE_URL_RE = /(?:\.vtt|\.srt|\.ttml|\.dfxp|timedtext|subtitles?|captions?|bfs\/subtitle|textstream|nflxvideo\.net\/range|webvtt|xml|ttml)/i;
   const MAX_TEXT_BYTES = 5 * 1024 * 1024;
+  const MAX_NFLX_PROBE_BYTES = 2 * 1024 * 1024;
+
+  function isNetflixPreviewPage() {
+    try {
+      return (
+        /(^|\.)netflix\.com$/i.test(String(location.hostname || "")) &&
+        !String(location.pathname || "").startsWith("/watch")
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isLikelyTextBytes(buf) {
+    if (!buf || buf.byteLength < 32 || buf.byteLength > MAX_NFLX_PROBE_BYTES) return false;
+    const bytes = new Uint8Array(buf, 0, Math.min(32, buf.byteLength));
+    let i = 0;
+    // Skip optional UTF-8 BOM
+    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+      i = 3;
+    }
+    while (i < bytes.length && bytes[i] <= 0x20) i++;
+    if (i >= bytes.length) return false;
+    // Starts with '<' (TTML/XML)
+    if (bytes[i] === 0x3c) return true;
+    // Starts with "WEBVTT"
+    if (
+      i + 6 <= bytes.length &&
+      bytes[i] === 0x57 &&
+      bytes[i + 1] === 0x45 &&
+      bytes[i + 2] === 0x42 &&
+      bytes[i + 3] === 0x56 &&
+      bytes[i + 4] === 0x54 &&
+      bytes[i + 5] === 0x54
+    ) {
+      return true;
+    }
+    return false;
+  }
 
   function looksLikeSubtitleBody(text) {
     if (!text || text.length < 16 || text.length > MAX_TEXT_BYTES) return false;
@@ -28,6 +68,7 @@
   }
 
   function postSubtitle(url, body) {
+    if (isNetflixPreviewPage()) return;
     if (!looksLikeSubtitleBody(body)) return;
     try {
       window.postMessage(
@@ -58,17 +99,30 @@
     return false;
   }
 
+  function shouldProbeNetflixTextFetch(url, contentType, contentLength) {
+    const u = String(url || "");
+    const ct = String(contentType || "");
+    if (!/nflxvideo\.net/i.test(u)) return false;
+    if (ct && BINARY_CT_RE.test(ct)) return false;
+    if (!(contentLength > 0 && contentLength <= MAX_NFLX_PROBE_BYTES)) return false;
+    return !ct || /^(?:text\/|application\/(?:xml|ttml\+xml|octet-stream))/i.test(ct);
+  }
+
   // --- Wrap window.fetch ---
   const origFetch = window.fetch;
   if (typeof origFetch === "function") {
     window.fetch = async function (...args) {
       const response = await origFetch.apply(this, args);
       try {
+        if (isNetflixPreviewPage()) return response;
         const req = args[0];
         const url = typeof req === "string" ? req : (req && req.url) || "";
         const ct = response.headers ? response.headers.get("content-type") || "" : "";
         const cl = response.headers ? Number(response.headers.get("content-length") || "0") : 0;
-        if (response.ok && (!cl || cl <= MAX_TEXT_BYTES) && shouldInspectUrl(url, ct)) {
+        const matchStandard =
+          response.ok && (!cl || cl <= MAX_TEXT_BYTES) && shouldInspectUrl(url, ct);
+        const matchNflx = response.ok && shouldProbeNetflixTextFetch(url, ct, cl);
+        if (matchStandard || matchNflx) {
           response
             .clone()
             .text()
@@ -100,15 +154,27 @@
     try {
       xhr.addEventListener("load", function () {
         try {
+          if (isNetflixPreviewPage()) return;
           if (xhr.status < 200 || xhr.status >= 300) return;
           const url = xhr.__kumosubUrl || xhr.responseURL || "";
           const ct = xhr.getResponseHeader("content-type") || "";
-          if (!shouldInspectUrl(url, ct)) return;
+          const standardHit = shouldInspectUrl(url, ct);
+          const nflxProbe =
+            !standardHit &&
+            xhr.responseType === "arraybuffer" &&
+            /nflxvideo\.net/i.test(url) &&
+            !(ct && BINARY_CT_RE.test(ct));
+          if (!standardHit && !nflxProbe) return;
 
           if (xhr.responseType === "" || xhr.responseType === "text") {
             postSubtitle(url, xhr.responseText);
           } else if (xhr.responseType === "arraybuffer" && xhr.response) {
-            if (xhr.response.byteLength > 0 && xhr.response.byteLength <= MAX_TEXT_BYTES) {
+            if (nflxProbe) {
+              if (isLikelyTextBytes(xhr.response)) {
+                const decoded = new TextDecoder("utf-8", { fatal: false }).decode(xhr.response);
+                postSubtitle(url, decoded);
+              }
+            } else if (xhr.response.byteLength > 0 && xhr.response.byteLength <= MAX_TEXT_BYTES) {
               const decoded = new TextDecoder("utf-8", { fatal: false }).decode(xhr.response);
               postSubtitle(url, decoded);
             }

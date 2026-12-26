@@ -268,6 +268,43 @@
     return [];
   }
 
+  function isPreviewPage(hostname, pathname) {
+    const host = String(hostname || "").toLowerCase();
+    const path = String(pathname || "");
+    if (/(^|\.)netflix\.com$/i.test(host)) {
+      return !path.startsWith("/watch");
+    }
+    if (/(^|\.)youtube\.com$/i.test(host)) {
+      return !(
+        path.startsWith("/watch") ||
+        path.startsWith("/shorts") ||
+        path.startsWith("/live") ||
+        path.startsWith("/embed")
+      );
+    }
+    return false;
+  }
+
+  function shouldStartTranslatingVideo(videoState, captureMode) {
+    if (captureMode === "import") return true;
+    if (!videoState) return false;
+    const width = Number(videoState.width || 0);
+    const height = Number(videoState.height || 0);
+    if (width < 320 || height < 180) return false;
+    const readyOk = videoState.readyState == null || Number(videoState.readyState) >= 2;
+    const playing = !videoState.paused && readyOk;
+    const progressed = Number(videoState.currentTime || 0) > 0.5;
+    return Boolean(playing || progressed);
+  }
+
+  function isForeignLanguagePlaceholder(text) {
+    const cleaned = String(text || "").trim();
+    if (!cleaned) return false;
+    return /^[\[(（【]\s*(?:(?:speaking|speaks|in|foreign|non-english)\b[^\]）】]*|(?:日语|英语|韩语|法语|德语|西语|西班牙语|俄语|外语|中文|粤语|泰语|意大利语)(?:对白|台词|说话|语音)?|说(?:日语|英语|韩语|法语|德语|西语|西班牙语|俄语|外语|中文|粤语|泰语|意大利语))\s*[\])）】]$/i.test(
+      cleaned
+    );
+  }
+
   class TimelineStore {
     constructor() {
       this._cues = [];
@@ -332,16 +369,19 @@
       return active;
     }
 
-    pickNextBatch(timeSec, translatedMap, inFlightSet, batchSize, contextSize) {
+    pickNextBatch(timeSec, translatedMap, inFlightSet, batchSize, contextSize, lookAheadSec) {
       const limit = batchSize > 0 ? batchSize : 20;
       const ctxLimit = contextSize >= 0 ? contextSize : 6;
       const now = Number.isNaN(timeSec) ? 0 : timeSec;
       const startWindow = Math.max(0, now - 2.0);
+      const hasLookAhead = Number(lookAheadSec) > 0;
+      const maxStart = hasLookAhead ? now + Number(lookAheadSec) : Infinity;
 
       let firstIdx = -1;
       for (let i = 0; i < this._cues.length; i++) {
         const c = this._cues[i];
         if (c.end < startWindow) continue;
+        if (c.start > maxStart) break;
         if (translatedMap.has(c.id) || inFlightSet.has(c.id)) continue;
         firstIdx = i;
         break;
@@ -352,6 +392,7 @@
       const items = [];
       for (let i = firstIdx; i < this._cues.length && items.length < limit; i++) {
         const c = this._cues[i];
+        if (c.start > maxStart) break;
         if (translatedMap.has(c.id) || inFlightSet.has(c.id)) continue;
         items.push({ id: c.id, text: c.text });
       }
@@ -423,6 +464,9 @@
     parseSubtitlePayload,
     formatSrtTimestamp,
     exportTimelineToSrt,
+    isPreviewPage,
+    shouldStartTranslatingVideo,
+    isForeignLanguagePlaceholder,
     TimelineStore,
   };
 
