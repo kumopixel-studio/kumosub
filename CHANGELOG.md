@@ -2,6 +2,15 @@
 
 All notable changes to KumoSub are documented in this file.
 
+## [1.4.3] - 2026-12-26
+
+### Changed
+- **Restricted Extension Injection Strictly to Netflix & YouTube**:
+  - Updated `extension/manifest.json` `content_scripts` to match only `https://*.netflix.com/*` and `https://*.youtube.com/*` with `all_frames: false` (no scripts run on any other site or embedded iframe).
+  - Kept `host_permissions: ["<all_urls>"]` solely so the background service worker can reach user-configured API endpoints and subtitle CDNs without CORS errors.
+  - Added `isSupportedSite` defense-in-depth guards at the top of `page_hook.js` and `content.js`, plus popup status messaging (`仅在 Netflix 和 YouTube 生效（当前网站未启动）`) and a live-listen host check in `popup.js`.
+  - Updated `PRIVACY.md` and `README.md` to document the scoped injection policy.
+
 ## [1.4.2] - 2026-12-26
 
 ### Fixed

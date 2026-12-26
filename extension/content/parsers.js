@@ -670,6 +670,11 @@
     return [];
   }
 
+  function isSupportedSite(hostname) {
+    const host = String(hostname || "").toLowerCase();
+    return /(^|\.)netflix\.com$/i.test(host) || /(^|\.)youtube\.com$/i.test(host);
+  }
+
   function isPreviewPage(hostname, pathname) {
     const host = String(hostname || "").toLowerCase();
     const path = String(pathname || "");
@@ -1325,6 +1330,7 @@
     parseSubtitlePayload,
     formatSrtTimestamp,
     exportTimelineToSrt,
+    isSupportedSite,
     isPreviewPage,
     shouldStartTranslatingVideo,
     isForeignLanguagePlaceholder,

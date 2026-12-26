@@ -10,6 +10,7 @@
 
   const Parsers = globalThis.KumoSubParsers;
   if (!Parsers) return;
+  if (!Parsers.isSupportedSite(location.hostname)) return;
 
   const STYLE_PRESETS = {
     cinema: {

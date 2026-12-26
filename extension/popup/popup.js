@@ -163,6 +163,15 @@ function populateForm(s) {
   highlightPresets(activeStylePreset);
 }
 
+function isSupportedTabUrl(url) {
+  try {
+    const host = new URL(String(url || "")).hostname.toLowerCase();
+    return /(^|\.)netflix\.com$/i.test(host) || /(^|\.)youtube\.com$/i.test(host);
+  } catch (_) {
+    return false;
+  }
+}
+
 async function refreshStatus() {
   const dot = $("statusDot");
   const txt = $("statusText");
@@ -186,7 +195,7 @@ async function refreshStatus() {
   dot.className = "dot";
 
   if (!status) {
-    txt.textContent = "请在普通视频网页中打开本插件";
+    txt.textContent = "仅在 Netflix 和 YouTube 生效（当前网站未启动）";
     return;
   }
   if (status.isPreviewPage) {
@@ -302,6 +311,10 @@ $("liveAudioBtn").addEventListener("click", async () => {
   const tab = await getActiveTab();
   if (!tab || tab.id == null) {
     updateLiveBar(false, "未找到当前视频标签页");
+    return;
+  }
+  if (!isSupportedTabUrl(tab.url)) {
+    updateLiveBar(false, "仅支持在 Netflix 或 YouTube 播放页开启实时听译");
     return;
   }
   try {

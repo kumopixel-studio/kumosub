@@ -39,6 +39,7 @@ const {
   parseSubtitlePayload,
   formatSrtTimestamp,
   exportTimelineToSrt,
+  isSupportedSite,
   isPreviewPage,
   shouldStartTranslatingVideo,
   isForeignLanguagePlaceholder,
@@ -391,6 +392,19 @@ test("formatSrtTimestamp and exportTimelineToSrt export bilingual and zh-only SR
   assert.ok(!zhOnly.includes("しょうがないなあ"));
   assert.ok(zhOnly.includes("算了，也没辙"));
   assert.ok(zhOnly.includes("- 没事吧？\n- 嗯"));
+});
+
+test("isSupportedSite restricts extension to Netflix and YouTube only", () => {
+  assert.equal(isSupportedSite("netflix.com"), true);
+  assert.equal(isSupportedSite("www.netflix.com"), true);
+  assert.equal(isSupportedSite("youtube.com"), true);
+  assert.equal(isSupportedSite("www.youtube.com"), true);
+  assert.equal(isSupportedSite("m.youtube.com"), true);
+  assert.equal(isSupportedSite("bilibili.com"), false);
+  assert.equal(isSupportedSite("example.com"), false);
+  assert.equal(isSupportedSite("notnetflix.com"), false);
+  assert.equal(isSupportedSite("youtube.com.evil.com"), false);
+  assert.equal(isSupportedSite(""), false);
 });
 
 test("isPreviewPage, shouldStartTranslatingVideo, and isForeignLanguagePlaceholder", () => {

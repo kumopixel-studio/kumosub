@@ -9,13 +9,15 @@
   if (window.__KUMOSUB_HOOK_INSTALLED__) return;
   window.__KUMOSUB_HOOK_INSTALLED__ = true;
 
+  const IS_NETFLIX = /(^|\.)netflix\.com$/i.test(String(location.hostname || ""));
+  const IS_YOUTUBE = /(^|\.)youtube\.com$/i.test(String(location.hostname || ""));
+  if (!IS_NETFLIX && !IS_YOUTUBE) return;
+
   const BINARY_URL_RE = /\.(?:mp4|m4s|m4a|m4v|ts|webm|mkv|mp3|aac|ogg|wav|flac|jpg|jpeg|png|gif|webp|avif|svg|ico|woff2?|ttf|otf|css|js|mjs|map|wasm)(?:[?#]|$)/i;
   const BINARY_CT_RE = /^(?:video|audio|image|font)\//i;
   const SUBTITLE_URL_RE = /(?:\.vtt|\.srt|\.ttml|\.dfxp|timedtext|subtitles?|captions?|bfs\/subtitle|textstream|nflxvideo\.net\/range|webvtt|xml|ttml)/i;
   const MAX_TEXT_BYTES = 5 * 1024 * 1024;
   const MAX_NFLX_PROBE_BYTES = 2 * 1024 * 1024;
-  const IS_NETFLIX = /(^|\.)netflix\.com$/i.test(String(location.hostname || ""));
-  const IS_YOUTUBE = /(^|\.)youtube\.com$/i.test(String(location.hostname || ""));
   const postedManifestSigs = new Set();
   const lastYouTubePotByVideo = new Map();
   let lastPlayerStateSig = "";

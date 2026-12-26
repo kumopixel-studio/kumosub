@@ -9,7 +9,7 @@
 **0 延迟追剧双语字幕工具套件 · 浏览器插件（Manifest V3）+ Windows 桌面悬浮窗 + 本地视频一键生成 SRT**
 
 [![CI](https://github.com/kumopixel-studio/kumosub/actions/workflows/ci.yml/badge.svg)](https://github.com/kumopixel-studio/kumosub/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-v1.4.2-18B8C9?style=flat-square)](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.4.2)
+[![Version](https://img.shields.io/badge/version-v1.4.3-18B8C9?style=flat-square)](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.4.3)
 [![Extension](https://img.shields.io/badge/Chrome%20%2F%20Edge-Manifest%20V3-2D5BFF?style=flat-square)](extension/)
 [![Desktop](https://img.shields.io/badge/Windows-Python%203.12%20%2B%20PySide6-3B82F6?style=flat-square)](src/kumosub/)
 [![License](https://img.shields.io/badge/license-MIT-3AD17F?style=flat-square)](LICENSE)
@@ -40,7 +40,7 @@ KumoSub 包含三大核心能力，覆盖追剧、生肉视频与实时直播场
 <table>
   <tr>
     <td align="center" width="38%">
-      <img src="assets/screenshots/extension-popup.png" alt="KumoSub Extension Popup v1.4.2" width="315" /><br />
+      <img src="assets/screenshots/extension-popup.png" alt="KumoSub Extension Popup v1.4.3" width="315" /><br />
       <sub>Chrome / Edge 极简弹窗（自动字号、字幕中心位置滑块、4 套预设、🎙️ 实时听译）</sub>
     </td>
     <td align="center" width="62%">
@@ -84,14 +84,14 @@ KumoSub 包含三大核心能力，覆盖追剧、生肉视频与实时直播场
 
 ### 安装方式（无需打包 / 无需 `npm install`）
 
-- **方式 A（推荐）**：前往 [GitHub Releases v1.4.2](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.4.2) 下载 `kumosub-extension-v1.4.2.zip` 并解压。
+- **方式 A（推荐）**：前往 [GitHub Releases v1.4.3](https://github.com/kumopixel-studio/kumosub/releases/tag/v1.4.3) 下载 `kumosub-extension-v1.4.3.zip` 并解压。
 - **方式 B**：克隆本仓库，直接使用 `extension/` 目录。
 
 然后：
 1. 打开 Chrome `chrome://extensions` 或 Edge `edge://extensions`，开启右上角 **开发者模式**。
 2. 点击 **加载已解压的扩展程序**，选择解压后的文件夹（或本仓库的 `extension/`）。
 3. 点击工具栏的 KumoSub 图标，选择服务商预设并填入 API Key（Ollama 本地模式可留空），点击 **保存并应用**。
-4. 打开带外语 CC 字幕的视频网页（Netflix / YouTube / TVer / ABEMA / Prime Video / B站等），**开启网页自带字幕**并刷新即可观看！
+4. 打开 **Netflix 或 YouTube** 视频播放页即可自动生效（扩展仅在这两个站点启动，不会注入任何其他网站）。
 
 ---
 
@@ -144,7 +144,7 @@ assets/
 ├── banner.png / logo.png
 ├── store/                       # Chrome Web Store 宣传图 (1280×800 / 440×280)
 └── screenshots/                 # 插件与桌面端高分截图
-extension/                       # Chrome / Edge MV3 零构建插件 (v1.4.2)
+extension/                       # Chrome / Edge MV3 零构建插件 (v1.4.3)
 ├── background/
 │   ├── cache_db.js              # IndexedDB 持久化缓存 (50,000 条 + 内存回退)
 │   ├── translator_core.js       # 多服务商/样式预设、费用估算与 Realtime 辅助
@@ -153,7 +153,7 @@ extension/                       # Chrome / Edge MV3 零构建插件 (v1.4.2)
 ├── content/                     # 预览守卫、Netflix TTML 探测与双层中心锚点叠层
 ├── popup/                       # 极简单屏弹窗（字幕中心位置、4 套预设、实时听译）
 └── tests/parsers.test.mjs       # Node 内置测试
-src/kumosub/                     # Windows PySide6 桌面端 + 本地视频转 SRT (v1.4.2)
+src/kumosub/                     # Windows PySide6 桌面端 + 本地视频转 SRT (v1.4.3)
 ├── providers.py                 # 服务商预设与 Token / 音频费用估算
 ├── offline_srt.py               # ffmpeg 分片、说话人转写与批量精译
 ├── cli_srt.py                   # kumosub-srt CLI
