@@ -2,6 +2,20 @@
 
 All notable changes to KumoSub are documented in this file.
 
+## [1.2.5] - 2026-12-26
+
+### Fixed
+- **Prevented Single-Speaker Subtitles From Splitting Into Two Stacked Layers**:
+  - Added `normalizeSingleSpeakerLineBreaks` in `extension/content/parsers.js` (invoked by `stripRubyAndTags` and same-timestamp TTML merges) to unwrap `<br/>` line wraps into one clean sentence while preserving genuine `- ` multi-speaker dialogue breaks.
+  - Added `collapseSingleSpeakerNewlines` inside `stripTranslatedSpeakerPrefix` (`extension/background/translator_core.js`) so single-speaker Chinese lines never render split across two layers even if a model emits `\n`.
+- **Restored Missing Translation Details & Narrowed Speaker Colon Stripping**:
+  - Upgraded batch, realtime, and desktop fansub prompts (`translator_core.js`, `src/kumosub/engines/translator.py`, `src/kumosub/offline_srt.py`) to require faithful, complete translation of every word, proper noun, number, and wordplay (removed hard `4~20` / `4~22` / `4~24` truncation pressure and narrowed empty-string output strictly to music/SFX/foreign-language placeholders).
+  - Reduced batch size from `20` to `12`, stopped caching empty `""` translations in `service_worker.js`, and bumped IndexedDB cache key prefix to `v4|`.
+  - Tightened colon speaker-label stripping (`stripSingleLineSpeakerLabel` / `stripTranslatedSpeakerPrefix`) to skip clause prefixes containing grammar particles (`原因很简单：`, `只有一个办法：`, `我跟你说：`, etc.) while still stripping names like `麻美：`, `托尼·斯塔克：`, and `JOHN:`.
+- **Refined Cinema Sizing, Anti-Clipping & Track/Overlay Hygiene**:
+  - Tuned `computeResponsiveSubtitleMetrics` to balanced cinema proportions (`360p -> 18px`, `720p -> 22px`, `1080p -> 33px`, `1440p -> 36px`, `maxWidthPct: 84`, `centerOffsetPct: 20`) with crisp `line-height: 1.28`.
+  - Added a bottom-edge anti-clipping guard in `content.js` so wrapped lines never clip beneath the video frame, removed stale `#kumosub-ext-overlay` nodes on mount, added `[data-uia="player-timedtext"]` to `NATIVE_HIDE_CSS`, and improved track-switch resets (`texttrack -> network`, query-param track IDs, `cues.length >= 5 && span > 15`).
+
 ## [1.2.4] - 2026-12-26
 
 ### Added

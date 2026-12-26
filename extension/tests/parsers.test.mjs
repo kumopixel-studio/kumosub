@@ -15,6 +15,7 @@ import {
   buildBatchSystemPrompt,
   buildRealtimeSessionUpdate,
   buildRealtimeWsUrl,
+  collapseSingleSpeakerNewlines,
   effectiveApiKey,
   estimateUsageCostUsd,
   isReasoningModel,
@@ -27,6 +28,7 @@ const require = createRequire(import.meta.url);
 const {
   stripRubyAndTags,
   stripSdhSpeakerLabels,
+  normalizeSingleSpeakerLineBreaks,
   parseVTT,
   parseSRT,
   parseTTML,
@@ -81,7 +83,7 @@ test("parseTTML handles Netflix ttp:tickRate ticks, br, and ruby text", () => {
   assert.equal(cues.length, 2);
   assert.equal(cues[0].start, 1.5);
   assert.equal(cues[0].end, 3.8);
-  assert.equal(cues[0].text, "まさか\n本当か？");
+  assert.equal(cues[0].text, "まさか本当か？");
   assert.equal(cues[1].start, 5);
   assert.equal(cues[1].end, 7.5);
 });
@@ -413,13 +415,13 @@ test("computeResponsiveSubtitleMetrics scales smoothly and clamps cleanly", () =
   const m720 = computeResponsiveSubtitleMetrics(720);
   const m1080 = computeResponsiveSubtitleMetrics(1080);
   const m1440 = computeResponsiveSubtitleMetrics(1440);
-  assert.equal(m360.zhFontSize, 20);
-  assert.equal(m720.zhFontSize, 27);
-  assert.equal(m1080.zhFontSize, 41);
-  assert.equal(m1440.zhFontSize, 46);
-  assert.ok(m720.srcFontSize >= 13 && m720.srcFontSize < m720.zhFontSize);
+  assert.equal(m360.zhFontSize, 18);
+  assert.equal(m720.zhFontSize, 22);
+  assert.equal(m1080.zhFontSize, 33);
+  assert.equal(m1440.zhFontSize, 36);
+  assert.ok(m720.srcFontSize >= 12 && m720.srcFontSize < m720.zhFontSize);
   assert.equal(m720.centerOffsetPct, 20);
-  assert.equal(m720.maxWidthPct, 76);
+  assert.equal(m720.maxWidthPct, 84);
 });
 
 test("TimelineStore.pickNextBatch honors 3-minute lookAheadSec and seek", () => {
@@ -573,4 +575,55 @@ test("stripTranslatedSpeakerPrefix and parseBatchTranslationResponse drop stray 
   const prompt = buildBatchSystemPrompt({});
   assert.ok(prompt.includes("严禁在译文开头输出说话人姓名"));
   assert.ok(prompt.includes("严禁输出「（日语对白）」「（外语对白）」"));
+  assert.ok(prompt.includes("忠实完整"));
+  assert.ok(prompt.includes("单人台词"));
+});
+
+test("single-speaker line breaks unwrap while multi-speaker dashes stay split", () => {
+  assert.equal(
+    stripRubyAndTags('no more of this<br/>"ready, fire, aim" business.'),
+    'no more of this "ready, fire, aim" business.'
+  );
+  assert.equal(
+    normalizeSingleSpeakerLineBreaks("まさか、本当に来るとは\n思わなかったよ"),
+    "まさか、本当に来るとは思わなかったよ"
+  );
+  assert.equal(
+    normalizeSingleSpeakerLineBreaks("- 行こう\n- 待ってよ"),
+    "- 行こう\n- 待ってよ"
+  );
+  assert.equal(
+    normalizeSingleSpeakerLineBreaks("First speaker\n- Second speaker"),
+    "First speaker\n- Second speaker"
+  );
+
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" ttp:tickRate="10000000">
+  <body><div>
+    <p begin="10000000t" end="30000000t">no more of this</p>
+    <p begin="10100000t" end="30100000t">"ready, fire, aim" business.</p>
+  </div></body>
+</tt>`;
+  const cues = parseTTML(xml);
+  assert.equal(cues.length, 1);
+  assert.equal(cues[0].text, 'no more of this "ready, fire, aim" business.');
+});
+
+test("collapseSingleSpeakerNewlines and tightened colon guard preserve normal clauses", () => {
+  assert.equal(
+    collapseSingleSpeakerNewlines("别再干那种\n先开火后瞄准的事了"),
+    "别再干那种先开火后瞄准的事了"
+  );
+  assert.equal(
+    stripTranslatedSpeakerPrefix("别再干那种\n先开火后瞄准的事了"),
+    "别再干那种先开火后瞄准的事了"
+  );
+  assert.equal(stripTranslatedSpeakerPrefix("原因很简单：他撒谎了"), "原因很简单：他撒谎了");
+  assert.equal(stripTranslatedSpeakerPrefix("只有一个办法：跑"), "只有一个办法：跑");
+  assert.equal(stripTranslatedSpeakerPrefix("我跟你说：别去"), "我跟你说：别去");
+  assert.equal(stripTranslatedSpeakerPrefix("麻美：算了"), "算了");
+  assert.equal(stripTranslatedSpeakerPrefix("托尼·斯塔克：开始吧"), "开始吧");
+  assert.equal(stripTranslatedSpeakerPrefix("JOHN: Wait up"), "Wait up");
+  assert.equal(stripSdhSpeakerLabels("原因很简单：他撒谎了"), "原因很简单：他撒谎了");
+  assert.equal(stripSdhSpeakerLabels("托尼·斯塔克：开始吧"), "开始吧");
 });

@@ -40,6 +40,32 @@
     "地点",
   ]);
   const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+  const NON_SPEAKER_PARTICLE_RE =
+    /[的了着过是有没不把被给让说听看想要会能就也都太很别请这那我你他她它哪吗呢吧啊嘛はがをにでとものてだ]|です|ます/;
+  const CJK_END_JOIN_RE = /[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af，。！？、；：」』）]$/;
+  const CJK_START_JOIN_RE = /^[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af「『（]/;
+  const DIALOGUE_DASH_RE = /^[-–—－]\s*\S/;
+
+  function normalizeSingleSpeakerLineBreaks(text) {
+    if (!text) return "";
+    const lines = String(text)
+      .split("\n")
+      .map(function (line) {
+        return line.trim();
+      })
+      .filter(Boolean);
+    if (lines.length <= 1) return lines[0] || "";
+    if (lines.some(function (line) { return DIALOGUE_DASH_RE.test(line); })) {
+      return lines.join("\n");
+    }
+    let acc = lines[0];
+    for (let i = 1; i < lines.length; i++) {
+      const next = lines[i];
+      const joiner = CJK_END_JOIN_RE.test(acc) && CJK_START_JOIN_RE.test(next) ? "" : " ";
+      acc += joiner + next;
+    }
+    return acc;
+  }
 
   function stripSingleLineSpeakerLabel(rawLine) {
     const line = String(rawLine || "").trim();
@@ -78,14 +104,17 @@
 
       // Leading CJK/Kana/Hangul speaker prefix + colon (e.g. "麻美：ちょっと待って").
       const cjkMatch = body.match(
-        /^([\u3040-\u30ff\u3400-\u9fff\uac00-\ud7afA-Za-z0-9·・]{1,10})\s*[:：]\s*(.+)$/
+        /^([\u3040-\u30ff\u3400-\u9fff\uac00-\ud7afA-Za-z0-9·・]{1,8})\s*[:：]\s*(.+)$/
       );
       if (cjkMatch && cjkMatch[2].trim()) {
         const label = cjkMatch[1].trim();
+        const maxLen = label.includes("·") || label.includes("・") ? 8 : 6;
         if (
           CJK_CHAR_RE.test(label) &&
+          label.length <= maxLen &&
           !/^\d+$/.test(label) &&
-          !NON_SPEAKER_CJK_LABELS.has(label)
+          !NON_SPEAKER_CJK_LABELS.has(label) &&
+          !NON_SPEAKER_PARTICLE_RE.test(label)
         ) {
           body = cjkMatch[2].trim();
           changed = true;
@@ -131,7 +160,7 @@
         return line.replace(/[ \t\u00A0]+/g, " ").trim();
       })
       .filter(Boolean);
-    return stripSdhSpeakerLabels(lines.join("\n").trim());
+    return normalizeSingleSpeakerLineBreaks(stripSdhSpeakerLabels(lines.join("\n").trim()));
   }
 
   function parseTimestamp(raw, tickRate, frameRate) {
@@ -284,7 +313,7 @@
             existingLines.push(line);
           }
         }
-        prev.text = existingLines.join("\n");
+        prev.text = normalizeSingleSpeakerLineBreaks(existingLines.join("\n"));
         continue;
       }
       cues.push(cur);
@@ -434,11 +463,11 @@
   function computeResponsiveSubtitleMetrics(videoHeight) {
     const rawH = Number(videoHeight);
     const h = Number.isFinite(rawH) && rawH > 0 ? rawH : 720;
-    const zhFontSize = clampNum(20, 46, Math.round(h * 0.038));
-    const srcFontSize = clampNum(13, 26, Math.round(zhFontSize * 0.56));
-    const lineGap = clampNum(6, 12, Math.round(zhFontSize * 0.24));
-    const letterSpacing = Math.round(clampNum(1.0, 2.2, zhFontSize * 0.045) * 10) / 10;
-    const strokeScale = Math.round(clampNum(0.9, 1.35, zhFontSize / 28) * 100) / 100;
+    const zhFontSize = clampNum(18, 36, Math.round(h * 0.031));
+    const srcFontSize = clampNum(12, 22, Math.round(zhFontSize * 0.58));
+    const lineGap = clampNum(5, 10, Math.round(zhFontSize * 0.24));
+    const letterSpacing = Math.round(clampNum(0.6, 1.4, zhFontSize * 0.038) * 10) / 10;
+    const strokeScale = Math.round(clampNum(0.85, 1.25, zhFontSize / 26) * 100) / 100;
     return {
       zhFontSize,
       srcFontSize,
@@ -446,7 +475,7 @@
       letterSpacing,
       strokeScale,
       centerOffsetPct: 20,
-      maxWidthPct: 76,
+      maxWidthPct: 84,
     };
   }
 
@@ -625,6 +654,7 @@
   const api = {
     stripRubyAndTags,
     stripSdhSpeakerLabels,
+    normalizeSingleSpeakerLineBreaks,
     parseTimestamp,
     parseVTT,
     parseSRT,

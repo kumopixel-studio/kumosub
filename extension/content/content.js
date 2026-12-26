@@ -73,6 +73,7 @@
   const NATIVE_HIDE_STYLE_ID = "kumosub-hide-native-captions";
   const NATIVE_HIDE_CSS = `
     .player-timedtext,
+    [data-uia="player-timedtext"],
     .ytp-caption-window-container,
     .atvwebplayersdk-captions-overlay,
     .atvwebplayersdk-captions-text,
@@ -132,6 +133,7 @@
     domTranslated: "",
     domRequestSeq: 0,
     lastRenderedSignature: "",
+    lastSafeBottom: "",
     schedulerTimer: null,
     boundVideos: new WeakSet(),
     boundTracks: new WeakSet(),
@@ -198,8 +200,21 @@
   function normalizeTrackBaseUrl(url) {
     const raw = String(url || "").trim();
     if (!raw) return "";
-    const noQuery = raw.split(/[?#]/, 1)[0];
-    return noQuery.replace(/\/[^/]*\d+\.(?:vtt|srt|ttml|xml|dfxp)$/i, "/").toLowerCase();
+    try {
+      const parsed = new URL(raw, location.href);
+      const cleanPath = parsed.pathname.replace(/\/[^/]*\d+\.(?:vtt|srt|ttml|xml|dfxp)$/i, "/");
+      const idKeys = ["lang", "tlang", "v", "kind"];
+      const kept = [];
+      for (const k of idKeys) {
+        const val = parsed.searchParams.get(k);
+        if (val) kept.push(`${k}=${val}`);
+      }
+      const queryPart = kept.length ? `?${kept.join("&")}` : "";
+      return `${parsed.origin}${cleanPath}${queryPart}`.toLowerCase();
+    } catch (_) {
+      const noQuery = raw.split(/[?#]/, 1)[0];
+      return noQuery.replace(/\/[^/]*\d+\.(?:vtt|srt|ttml|xml|dfxp)$/i, "/").toLowerCase();
+    }
   }
 
   function ingestSubtitlePayload(body, url, sourceMode) {
@@ -212,6 +227,9 @@
 
     if (sourceMode === "import") {
       resetTimeline("import");
+    } else if (sourceMode === "network" && state.captureMode === "texttrack") {
+      resetTimeline("network");
+      state.lastTrackBaseUrl = normalizeTrackBaseUrl(url);
     } else if (sourceMode === "network" && state.captureMode === "network") {
       const baseUrl = normalizeTrackBaseUrl(url);
       const span = cues[cues.length - 1].end - cues[0].start;
@@ -219,12 +237,12 @@
         baseUrl &&
         state.lastTrackBaseUrl &&
         baseUrl !== state.lastTrackBaseUrl &&
-        cues.length >= 20 &&
-        span > 60
+        cues.length >= 5 &&
+        span > 15
       ) {
         resetTimeline("network");
       }
-      if (baseUrl && cues.length >= 20 && span > 60) {
+      if (baseUrl && cues.length >= 5 && span > 15) {
         state.lastTrackBaseUrl = baseUrl;
       } else if (!state.lastTrackBaseUrl && baseUrl) {
         state.lastTrackBaseUrl = baseUrl;
@@ -519,7 +537,7 @@
       currentTime,
       state.translated,
       state.inFlight,
-      20,
+      12,
       6,
       LOOK_AHEAD_SECONDS
     );
@@ -607,6 +625,9 @@
   function ensureOverlay() {
     if (state.overlayHost) return state.overlayHost;
     if (!document.documentElement) return null;
+
+    // Remove any stale overlay instances left after extension reload.
+    document.querySelectorAll("#kumosub-ext-overlay").forEach((el) => el.remove());
 
     const host = document.createElement("div");
     host.id = "kumosub-ext-overlay";
@@ -702,10 +723,10 @@
       .ks-src-line {
         font-family: "Yu Gothic UI", "Meiryo", "Segoe UI", "Microsoft YaHei UI", sans-serif;
         font-weight: 500;
-        line-height: 1.46;
+        line-height: 1.28;
       }
       .ks-zh-line {
-        line-height: 1.50;
+        line-height: 1.28;
       }
     `;
 
@@ -784,7 +805,7 @@
     wrap.style.height = `${rect.height}px`;
     if (state.interactiveEl) {
       state.interactiveEl.style.width = `${metrics.maxWidthPct}%`;
-      state.interactiveEl.style.bottom = `${centerPct}%`;
+      state.interactiveEl.style.bottom = state.lastSafeBottom || `${centerPct}%`;
     }
   }
 
@@ -935,6 +956,7 @@
       presetKey,
       cfg.sourceOnTop,
       centerPct,
+      Math.round(videoHeight / 4),
       metrics.zhFontSize,
       metrics.srcFontSize,
       metrics.lineGap,
@@ -948,6 +970,7 @@
 
     if (!showSrc && !showZh) {
       interactive.classList.remove("visible");
+      state.lastSafeBottom = "";
       slotTop.textContent = "";
       slotBottom.textContent = "";
       return;
@@ -986,7 +1009,7 @@
     if (!cfg.bilingual) {
       slotTop.style.display = "none";
       slotTop.textContent = "";
-      slotBottom.style.top = `-${Math.round((metrics.zhFontSize * 1.5) / 2)}px`;
+      slotBottom.style.top = `-${Math.round((metrics.zhFontSize * 1.28) / 2)}px`;
       appendLinesToSlot(
         slotBottom,
         showZh ? zhText : "",
@@ -1041,6 +1064,17 @@
     }
 
     interactive.classList.add("visible");
+
+    // Bottom-edge anti-clipping guard so wrapped lines never clip past the video bottom.
+    const bottomHeight = slotBottom.offsetHeight;
+    const desiredBottomPx = videoHeight * (centerPct / 100);
+    const neededBottomPx = cfg.bilingual
+      ? bottomHeight + halfGap + 10
+      : Math.max(0, bottomHeight - Math.round((metrics.zhFontSize * 1.28) / 2)) + 10;
+    const safeBottom =
+      neededBottomPx > desiredBottomPx ? `${Math.ceil(neededBottomPx)}px` : `${centerPct}%`;
+    state.lastSafeBottom = safeBottom;
+    interactive.style.bottom = safeBottom;
   }
 
   // --- Popup / Background Message Handling ---

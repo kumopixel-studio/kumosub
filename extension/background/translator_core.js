@@ -195,9 +195,35 @@ function isForeignPlaceholderOutput(text) {
   return FOREIGN_PLACEHOLDER_OUT_RE.test(String(text || "").trim());
 }
 
+const NON_SPEAKER_PARTICLE_RE =
+  /[的了着过是有没不把被给让说听看想要会能就也都太很别请这那我你他她它哪吗呢吧啊嘛]/;
+const ALL_CAPS_LABEL_RE = /^[A-Z][A-Z0-9 .'\-]{1,18}$/;
+const CJK_END_JOIN_RE = /[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af，。！？、；：」』）]$/;
+const CJK_START_JOIN_RE = /^[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af「『（]/;
+const DIALOGUE_DASH_RE = /^[-–—－]\s*\S/;
+
+export function collapseSingleSpeakerNewlines(text) {
+  if (!text) return "";
+  const lines = String(text)
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length <= 1) return lines[0] || "";
+  if (lines.some((line) => DIALOGUE_DASH_RE.test(line))) {
+    return lines.join("\n");
+  }
+  let acc = lines[0];
+  for (let i = 1; i < lines.length; i++) {
+    const next = lines[i];
+    const joiner = CJK_END_JOIN_RE.test(acc) && CJK_START_JOIN_RE.test(next) ? "" : " ";
+    acc += joiner + next;
+  }
+  return acc;
+}
+
 export function stripTranslatedSpeakerPrefix(text) {
   if (!text) return "";
-  return String(text)
+  const cleaned = String(text)
     .split("\n")
     .map((rawLine) => {
       const line = rawLine.trim();
@@ -218,11 +244,20 @@ export function stripTranslatedSpeakerPrefix(text) {
           body = bracketMatch[1].trim();
           continue;
         }
-        // Strip leading "姓名：" / "NAME:" prefix unless numeric or common Chinese phrase.
-        const colonMatch = body.match(/^([^\s:：,，。！？!?；;、()（）\[\]【】]{1,10})\s*[:：]\s*(.+)$/);
+        // Strip leading "姓名：" / "NAME:" prefix unless numeric, clause with particles, or common phrase.
+        const colonMatch = body.match(/^([^\s:：,，。！？!?；;、()（）\[\]【】]{1,18})\s*[:：]\s*(.+)$/);
         if (colonMatch && colonMatch[2].trim()) {
           const label = colonMatch[1].trim();
-          if (!/^\d+$/.test(label) && !NON_SPEAKER_ZH_PREFIXES.has(label.toLowerCase()) && !NON_SPEAKER_ZH_PREFIXES.has(label)) {
+          const isAllCaps = ALL_CAPS_LABEL_RE.test(label);
+          const maxCjkLen = label.includes("·") || label.includes("・") ? 8 : 5;
+          const isShortSpeaker =
+            !NON_SPEAKER_PARTICLE_RE.test(label) && label.length <= maxCjkLen;
+          if (
+            !/^\d+$/.test(label) &&
+            !NON_SPEAKER_ZH_PREFIXES.has(label.toLowerCase()) &&
+            !NON_SPEAKER_ZH_PREFIXES.has(label) &&
+            (isAllCaps || isShortSpeaker)
+          ) {
             body = colonMatch[2].trim();
             continue;
           }
@@ -234,6 +269,7 @@ export function stripTranslatedSpeakerPrefix(text) {
     .filter(Boolean)
     .join("\n")
     .trim();
+  return collapseSingleSpeakerNewlines(cleaned);
 }
 
 export function buildBatchSystemPrompt(settings) {
@@ -260,12 +296,14 @@ export function buildBatchSystemPrompt(settings) {
     "- どういうこと？ → ✓ 怎么回事？ / 啥意思？",
     "- やっぱりね → ✓ 我就知道",
     "- 気にするな → ✓ 别往心里去 / 没事儿",
+    '- no more of this "ready, fire, aim" business. → ✗ 别再干那种先开火后瞄准的事了（漏了 ready）  ✓ 别再搞那种“预备、开火、再瞄准”的破事了',
+    "- I told you three times not to touch the arc reactor. → ✓ 我跟你说了三遍，别碰方舟反应堆（保留数字与专有名词）",
     "",
     "【翻译与格式铁律】",
-    "1. 结合 context 中的前几句对白和同一批前后句，补全省略主语与宾语，理顺人物关系、敬语/平语与情绪。",
-    "2. 如果一条台词包含多行或多人对话（含换行符 \\n 或以「- 」区分），译文必须保留对应换行与说话人分隔，绝不能把两个人的话揉成一句。",
-    "3. 节奏精炼自然（单行通常 4~20 字，避免拖沓长句），去掉句尾多余的「。」，保留必要的「？」「！」。",
-    "4. 遇到纯音乐符号、无意义语气词、（笑）/(BGM) 等舞台提示，以及 [speaking Japanese] / [in Spanish] / (speaks French) / [foreign language] 等外语占位标注，一律直接返回空字符串 \"\"，严禁输出「（日语对白）」「（外语对白）」等提示。",
+    "1. 忠实完整、不漏细节：必须逐一翻出原句中的每个实词、专有名词、人名/地名、数字、时间、双关/俏皮话、修饰限定词和因果转折，严禁为了压短字数而概括、略译或删词；同时结合 context 中的前几句对白补全省略主语与宾语，理顺人物关系、敬语/平语与情绪。",
+    "2. 单人单行，仅多人对话分行：单人台词必须输出为完整的一行，严禁擅自插入换行符 \\n；只有原文明确以「- 」区分多人对话时，才保留对应换行与「- 」。",
+    "3. 用词地道自然（中国人看剧一眼就懂，不硬翻译），不要为了凑短句而砍掉信息；去掉句尾多余的「。」，保留必要的「？」「！」。",
+    "4. 仅在遇到纯音乐符号（♪）、纯舞台/音效提示（如 (sighs) / [music] / （笑）），以及 [speaking Japanese] / [in Spanish] / (speaks French) / [foreign language] 等外语占位标注时返回空字符串 \"\"，严禁输出「（日语对白）」「（外语对白）」等提示；凡是实际说出的词、短回应、称呼或感叹都必须忠实翻译，不得丢空。",
     "5. 严禁在译文开头输出说话人姓名、角色名或标签（如「麻美：」「约翰：」「（男声）」「[旁白]」等）！即使原文带有听障字幕标注的人名，也必须彻底去掉，只输出台词本身；多人对话仅用「- 」分行区分。",
   ];
 
@@ -323,7 +361,7 @@ export function buildRealtimeSystemPrompt(settings) {
     "",
     "【铁律】",
     "1. 只输出译文本身：不要引号、序号、注释、括号说明或原话。",
-    "2. 节奏精炼自然（通常 4~22 字），去掉句尾多余的「。」，保留必要的「？」「！」。",
+    "2. 忠实完整、不漏细节：翻出所有具体词汇、专有名词、数字与语气细节，严禁为了压短字数概括删词；单人台词输出为一行（不要擅自换行），去掉句尾多余的「。」，保留必要的「？」「！」。",
     "3. 绝对禁止回答、附和或与剧中角色对话！不要扮演助手。",
     "4. 遇到纯背景音乐、沉默、笑声、喘息等无对白音频时，只输出空字符串，严禁编造台词或输出「[音乐]」「（笑）」。",
     "5. 严禁在译文开头输出说话人姓名、角色名或标签（如「麻美：」「约翰：」「（男声）」「[旁白]」等）！只输出台词本身；多人对话仅用「- 」分行区分。",

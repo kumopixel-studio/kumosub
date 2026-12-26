@@ -44,7 +44,7 @@ async function saveSettings(partial) {
 
 function cacheKey(settings, text) {
   const ctxHash = String(settings.dramaContext || "").trim().slice(0, 80);
-  return `v3|${settings.provider}|${settings.model}|${settings.sourceLanguage}|${settings.targetLanguage}|${ctxHash}|${text}`;
+  return `v4|${settings.provider}|${settings.model}|${settings.sourceLanguage}|${settings.targetLanguage}|${ctxHash}|${text}`;
 }
 
 function putMemory(key, value) {
@@ -242,8 +242,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             const val = fresh[idStr];
             const key = cacheKey(settings, item.text);
             result[idStr] = val;
-            putMemory(key, val);
-            dbEntries.push({ key, value: val, ts: now });
+            if (val) {
+              putMemory(key, val);
+              dbEntries.push({ key, value: val, ts: now });
+            }
           }
         }
         if (dbEntries.length > 0) {
