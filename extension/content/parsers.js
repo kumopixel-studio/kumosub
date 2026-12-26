@@ -371,6 +371,47 @@
     }
   }
 
+  function formatSrtTimestamp(seconds) {
+    const totalMs = Math.max(0, Math.round(Number(seconds || 0) * 1000));
+    const hours = Math.floor(totalMs / 3600000);
+    const rem1 = totalMs % 3600000;
+    const minutes = Math.floor(rem1 / 60000);
+    const rem2 = rem1 % 60000;
+    const secs = Math.floor(rem2 / 1000);
+    const millis = rem2 % 1000;
+    const pad = (n, len) => String(n).padStart(len, "0");
+    return `${pad(hours, 2)}:${pad(minutes, 2)}:${pad(secs, 2)},${pad(millis, 3)}`;
+  }
+
+  function exportTimelineToSrt(cues, translatedMap, bilingual) {
+    const list = Array.isArray(cues) ? cues : [];
+    const showBi = bilingual !== false;
+    const blocks = [];
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!c) continue;
+      const src = String(c.text || "").trim();
+      const zh =
+        translatedMap && typeof translatedMap.has === "function" && translatedMap.has(c.id)
+          ? String(translatedMap.get(c.id) || "").trim()
+          : "";
+      const lines = [];
+      if (showBi) {
+        if (src) lines.push(src);
+        if (zh) lines.push(zh);
+      } else {
+        const chosen = zh || src;
+        if (chosen) lines.push(chosen);
+      }
+      if (!lines.length) continue;
+      const idx = blocks.length + 1;
+      blocks.push(
+        `${idx}\n${formatSrtTimestamp(c.start)} --> ${formatSrtTimestamp(c.end)}\n${lines.join("\n")}`
+      );
+    }
+    return blocks.length ? blocks.join("\n\n") + "\n" : "";
+  }
+
   const api = {
     stripRubyAndTags,
     parseTimestamp,
@@ -380,6 +421,8 @@
     parseYouTubeJson3,
     parseBilibiliJson,
     parseSubtitlePayload,
+    formatSrtTimestamp,
+    exportTimelineToSrt,
     TimelineStore,
   };
 

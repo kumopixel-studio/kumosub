@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "KumoSub — 追剧双语字幕",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "预读网页日剧/外语字幕轨道并用 OpenAI 提前批量精译成地道中文口语，0 延迟同步画面与多说话人。",
   "permissions": ["storage"],
   "host_permissions": ["<all_urls>"],

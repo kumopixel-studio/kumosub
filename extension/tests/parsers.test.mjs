@@ -18,6 +18,8 @@ const {
   parseYouTubeJson3,
   parseBilibiliJson,
   parseSubtitlePayload,
+  formatSrtTimestamp,
+  exportTimelineToSrt,
   TimelineStore,
 } = require("../content/parsers.js");
 
@@ -218,4 +220,25 @@ test("translateBatch sends request with mock fetch and maps results strictly by 
     10: "算了，也没辙",
     11: "- 没事吧？\n- 嗯，挺好的",
   });
+});
+
+test("formatSrtTimestamp and exportTimelineToSrt export bilingual and zh-only SRT", () => {
+  assert.equal(formatSrtTimestamp(0), "00:00:00,000");
+  assert.equal(formatSrtTimestamp(3725.432), "01:02:05,432");
+  const cues = [
+    { id: 1, start: 1.0, end: 3.25, text: "しょうがないなあ" },
+    { id: 2, start: 4.0, end: 6.5, text: "- 大丈夫？\n- うん" },
+  ];
+  const map = new Map([
+    [1, "算了，也没辙"],
+    [2, "- 没事吧？\n- 嗯"],
+  ]);
+  const bi = exportTimelineToSrt(cues, map, true);
+  assert.ok(bi.includes("1\n00:00:01,000 --> 00:00:03,250\nしょうがないなあ\n算了，也没辙"));
+  assert.ok(bi.includes("2\n00:00:04,000 --> 00:00:06,500\n- 大丈夫？\n- うん\n- 没事吧？\n- 嗯"));
+
+  const zhOnly = exportTimelineToSrt(cues, map, false);
+  assert.ok(!zhOnly.includes("しょうがないなあ"));
+  assert.ok(zhOnly.includes("算了，也没辙"));
+  assert.ok(zhOnly.includes("- 没事吧？\n- 嗯"));
 });

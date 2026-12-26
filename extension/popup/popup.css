@@ -5,7 +5,7 @@
 }
 
 body {
-  width: 378px;
+  width: 404px;
   background: #141822;
   color: #e8edf6;
   font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif;
@@ -133,6 +133,12 @@ textarea {
   display: grid;
   grid-template-columns: 1.3fr 0.9fr;
   gap: 7px;
+}
+
+.grid-3 {
+  display: grid;
+  grid-template-columns: 1.48fr 0.70fr 0.88fr;
+  gap: 6px;
 }
 
 .row {

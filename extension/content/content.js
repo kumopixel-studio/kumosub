@@ -62,9 +62,12 @@
     activeRequests: 0,
     maxConcurrentRequests: 2,
     captureMode: "idle", // "network" | "texttrack" | "import" | "dom" | "idle"
+    lastTrackBaseUrl: "",
+    retryAfterTs: 0,
     lastError: "",
     lastUrl: location.href,
     activeVideo: null,
+    videoResizeObserver: null,
     overlayHost: null,
     overlayBox: null,
     toastEl: null,
@@ -108,6 +111,14 @@
     ingestSubtitlePayload(data.body, data.url || "", "network");
   });
 
+  function normalizeTrackBaseUrl(url) {
+    const raw = String(url || "").trim();
+    if (!raw) return "";
+    const noQuery = raw.split(/[?#]/, 1)[0];
+    // Strip trailing numeric segment names like /seg_00012.vtt so HLS chunks share a base URL.
+    return noQuery.replace(/\/[^/]*\d+\.(?:vtt|srt|ttml|xml|dfxp)$/i, "/").toLowerCase();
+  }
+
   function ingestSubtitlePayload(body, url, sourceMode) {
     if (sourceMode !== "import" && state.captureMode === "import") {
       return 0;
@@ -117,6 +128,26 @@
 
     if (sourceMode === "import") {
       resetTimeline("import");
+    } else if (sourceMode === "network" && state.captureMode === "network") {
+      const baseUrl = normalizeTrackBaseUrl(url);
+      const span = cues[cues.length - 1].end - cues[0].start;
+      // Full track loaded from a different base URL -> user switched CC language track.
+      if (
+        baseUrl &&
+        state.lastTrackBaseUrl &&
+        baseUrl !== state.lastTrackBaseUrl &&
+        cues.length >= 20 &&
+        span > 60
+      ) {
+        resetTimeline("network");
+      }
+      if (baseUrl && cues.length >= 20 && span > 60) {
+        state.lastTrackBaseUrl = baseUrl;
+      } else if (!state.lastTrackBaseUrl && baseUrl) {
+        state.lastTrackBaseUrl = baseUrl;
+      }
+    } else if (sourceMode === "network" && !state.lastTrackBaseUrl) {
+      state.lastTrackBaseUrl = normalizeTrackBaseUrl(url);
     }
 
     const added = state.timeline.addCues(cues);
@@ -144,6 +175,8 @@
     state.translated.clear();
     state.inFlight.clear();
     state.captureMode = nextMode || "idle";
+    state.lastTrackBaseUrl = "";
+    state.retryAfterTs = 0;
     state.lastError = "";
     state.lastRenderedSignature = "";
     state.firstToastShown = false;
@@ -256,6 +289,7 @@
     if (candidate) {
       if (candidate !== state.activeVideo) {
         state.activeVideo = candidate;
+        observeActiveVideo(candidate);
       }
       bindVideo(candidate);
       if (state.captureMode === "idle" || state.captureMode === "texttrack") {
@@ -263,6 +297,21 @@
       }
     }
     positionOverlay();
+  }
+
+  function observeActiveVideo(video) {
+    if (typeof ResizeObserver !== "function") return;
+    if (state.videoResizeObserver) {
+      try {
+        state.videoResizeObserver.disconnect();
+      } catch (_) {}
+    }
+    state.videoResizeObserver = new ResizeObserver(() => {
+      positionOverlay();
+    });
+    try {
+      state.videoResizeObserver.observe(video);
+    } catch (_) {}
   }
 
   // --- Layer 3: DOM Caption Fallback (only when no timeline cues captured) ---
@@ -316,6 +365,7 @@
     if (!state.settings.enabled || !state.settings.apiKey) return;
     if (state.timeline.size === 0) return;
     if (state.activeRequests >= state.maxConcurrentRequests) return;
+    if (Date.now() < state.retryAfterTs) return;
 
     const currentTime = state.activeVideo ? state.activeVideo.currentTime || 0 : 0;
     const batch = state.timeline.pickNextBatch(
@@ -340,6 +390,7 @@
       .then((resp) => {
         if (resp && resp.ok && resp.translations) {
           state.lastError = "";
+          state.retryAfterTs = 0;
           for (const item of batch.items) {
             const key = String(item.id);
             if (Object.prototype.hasOwnProperty.call(resp.translations, key)) {
@@ -349,6 +400,7 @@
           renderOverlay();
         } else if (resp && resp.error) {
           state.lastError = resp.error;
+          state.retryAfterTs = Date.now() + 6000;
         }
       })
       .finally(() => {
@@ -357,7 +409,11 @@
         }
         state.activeRequests = Math.max(0, state.activeRequests - 1);
         // Immediately prefetch next 20 cues up to 2 concurrent waves.
-        if (state.activeRequests < state.maxConcurrentRequests && !state.lastError) {
+        if (
+          state.activeRequests < state.maxConcurrentRequests &&
+          !state.lastError &&
+          Date.now() >= state.retryAfterTs
+        ) {
           setTimeout(kickScheduler, 60);
         }
       });
@@ -591,14 +647,28 @@
     const type = message && message.type;
 
     if (type === "GET_PAGE_STATUS") {
-      sendResponse({
+      const payload = {
         hasVideo: Boolean(state.activeVideo),
         cueCount: state.timeline.size,
         translatedCount: state.translated.size,
         captureMode: state.captureMode,
         lastError: state.lastError,
         url: location.href,
-      });
+      };
+      // Smart all_frames reply: let embedded player iframes respond before an empty top frame.
+      if (window !== window.top && !payload.hasVideo && payload.cueCount === 0) {
+        return false;
+      }
+      if (
+        window === window.top &&
+        !payload.hasVideo &&
+        payload.cueCount === 0 &&
+        document.querySelectorAll("iframe").length > 0
+      ) {
+        setTimeout(() => sendResponse(payload), 60);
+        return true;
+      }
+      sendResponse(payload);
       return false;
     }
 
@@ -606,12 +676,17 @@
       const prevContext = state.settings.dramaContext;
       const prevModel = state.settings.model;
       const prevLang = state.settings.targetLanguage;
+      const prevSrcLang = state.settings.sourceLanguage;
       state.settings = { ...DEFAULT_SETTINGS, ...(message.settings || {}) };
+
+      state.retryAfterTs = 0;
+      state.lastError = "";
 
       if (
         state.settings.dramaContext !== prevContext ||
         state.settings.model !== prevModel ||
-        state.settings.targetLanguage !== prevLang
+        state.settings.targetLanguage !== prevLang ||
+        state.settings.sourceLanguage !== prevSrcLang
       ) {
         state.translated.clear();
         state.inFlight.clear();
@@ -626,12 +701,38 @@
     }
 
     if (type === "IMPORT_SUBTITLE_FILE") {
+      if (window !== window.top && !state.activeVideo && state.timeline.size === 0) {
+        return false;
+      }
+      if (
+        window === window.top &&
+        !state.activeVideo &&
+        state.timeline.size === 0 &&
+        document.querySelectorAll("iframe").length > 0
+      ) {
+        setTimeout(() => {
+          const added = ingestSubtitlePayload(
+            String(message.content || ""),
+            String(message.filename || "import.srt"),
+            "import"
+          );
+          sendResponse({ ok: added > 0, cueCount: state.timeline.size });
+        }, 60);
+        return true;
+      }
       const added = ingestSubtitlePayload(
         String(message.content || ""),
         String(message.filename || "import.srt"),
         "import"
       );
       sendResponse({ ok: added > 0, cueCount: state.timeline.size });
+      return false;
+    }
+
+    if (type === "EXPORT_SRT") {
+      const cues = state.timeline.all();
+      const srt = Parsers.exportTimelineToSrt(cues, state.translated, state.settings.bilingual);
+      sendResponse({ ok: Boolean(srt), srt, count: cues.length });
       return false;
     }
 

@@ -41,6 +41,7 @@
       apiKey: $("apiKey").value.trim(),
       baseUrl: $("baseUrl").value.trim() || "https://api.openai.com/v1",
       model: $("model").value,
+      sourceLanguage: $("sourceLanguage").value,
       targetLanguage: $("targetLanguage").value,
       dramaContext: $("dramaContext").value.trim(),
       bilingual: $("bilingual").checked,
@@ -57,6 +58,7 @@
     $("apiKey").value = s.apiKey || "";
     $("baseUrl").value = s.baseUrl || "https://api.openai.com/v1";
     $("model").value = s.model || "gpt-5.4-mini";
+    $("sourceLanguage").value = s.sourceLanguage || "ja";
     $("targetLanguage").value = s.targetLanguage || "简体中文";
     $("dramaContext").value = s.dramaContext || "";
     $("bilingual").checked = Boolean(s.bilingual);
@@ -134,12 +136,15 @@
   $("zhFontSize").addEventListener("input", () => {
     $("zhFontVal").textContent = $("zhFontSize").value;
   });
+  $("zhFontSize").addEventListener("change", saveAndApply);
   $("bottomOffsetPct").addEventListener("input", () => {
     $("bottomOffsetVal").textContent = $("bottomOffsetPct").value;
   });
+  $("bottomOffsetPct").addEventListener("change", saveAndApply);
   $("bgOpacity").addEventListener("input", () => {
     $("bgOpacityVal").textContent = $("bgOpacity").value;
   });
+  $("bgOpacity").addEventListener("change", saveAndApply);
 
   // Live-save on main toggle and display checkboxes.
   ["enabled", "bilingual", "hideNativeSubtitles", "sourceOnTop"].forEach((id) => {
@@ -182,6 +187,27 @@
     }
     e.target.value = "";
     refreshStatus();
+  });
+
+  $("exportBtn").addEventListener("click", async () => {
+    const resEl = $("testResult");
+    const res = await sendTab({ type: "EXPORT_SRT" });
+    if (!res || !res.ok || !res.srt) {
+      resEl.className = "hint err";
+      resEl.textContent = "当前没有可导出的字幕";
+      return;
+    }
+    const blob = new Blob([res.srt], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "kumosub.srt";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    resEl.className = "hint ok";
+    resEl.textContent = `已导出 ${res.count} 条字幕`;
   });
 
   $("clearBtn").addEventListener("click", async () => {
