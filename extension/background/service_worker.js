@@ -42,9 +42,14 @@ async function saveSettings(partial) {
   return next;
 }
 
-function cacheKey(settings, text) {
+function cacheKey(settings, itemOrText, mediaKey = "") {
   const ctxHash = String(settings.dramaContext || "").trim().slice(0, 80);
-  return `v4|${settings.provider}|${settings.model}|${settings.sourceLanguage}|${settings.targetLanguage}|${ctxHash}|${text}`;
+  const isObj = itemOrText && typeof itemOrText === "object";
+  const text = isObj ? String(itemOrText.text || "") : String(itemOrText || "");
+  const prevSig = isObj ? String(itemOrText.prevText || "").trim().slice(-28) : "";
+  const nextSig = isObj ? String(itemOrText.nextText || "").trim().slice(0, 28) : "";
+  const mKey = String(mediaKey || "").trim().slice(0, 48);
+  return `v5|${settings.provider}|${settings.model}|${settings.sourceLanguage}|${settings.targetLanguage}|${ctxHash}|${mKey}|${prevSig}|${text}|${nextSig}`;
 }
 
 function putMemory(key, value) {
@@ -199,52 +204,88 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       const settings = await getSettings();
       const items = Array.isArray(message.items) ? message.items : [];
       const context = Array.isArray(message.context) ? message.context : [];
+      const after = Array.isArray(message.after) ? message.after : [];
+      const mediaTitle = String(message.mediaTitle || "");
+      const mediaKey = String(message.mediaKey || "");
       const result = {};
+      const entries = items.map((item) => ({
+        item,
+        key: cacheKey(settings, item, mediaKey),
+        cached: false,
+        value: "",
+      }));
       const notInMemory = [];
       let cacheHits = 0;
 
-      for (const item of items) {
-        const key = cacheKey(settings, item.text);
-        if (translationCache.has(key)) {
-          result[String(item.id)] = translationCache.get(key);
+      for (const entry of entries) {
+        if (translationCache.has(entry.key)) {
+          const val = translationCache.get(entry.key);
+          entry.cached = true;
+          entry.value = val;
+          result[String(entry.item.id)] = val;
           cacheHits++;
         } else {
-          notInMemory.push({ item, key });
+          notInMemory.push(entry);
         }
       }
 
-      const missing = [];
       if (notInMemory.length > 0) {
         const dbHits = await getMany(notInMemory.map((x) => x.key)).catch(() => new Map());
         for (const entry of notInMemory) {
           if (dbHits.has(entry.key)) {
             const val = dbHits.get(entry.key);
+            entry.cached = true;
+            entry.value = val;
             result[String(entry.item.id)] = val;
             putMemory(entry.key, val);
             cacheHits++;
-          } else {
-            missing.push(entry.item);
           }
         }
       }
 
+      const missingIdxList = [];
+      for (let idx = 0; idx < entries.length; idx++) {
+        if (!entries[idx].cached) missingIdxList.push(idx);
+      }
+
       let usage = { promptTokens: 0, completionTokens: 0, costUsd: 0 };
-      if (missing.length > 0) {
-        const freshRes = await translateBatch(settings, missing, context);
+      if (missingIdxList.length > 0) {
+        // Send contiguous slice so GPT never sees Swiss-cheese missing middle turns.
+        const firstMiss = missingIdxList[0];
+        const lastMiss = missingIdxList[missingIdxList.length - 1];
+        const leadingCtx = entries.slice(0, firstMiss).map((e) => {
+          const c = { s: e.item.text, t: e.value };
+          if (Number(e.item.gap) >= 3) c.g = Number(e.item.gap);
+          return c;
+        });
+        const trailingAfter = entries.slice(lastMiss + 1).map((e) => {
+          const a = { s: e.item.text };
+          if (Number(e.item.gap) >= 3) a.g = Number(e.item.gap);
+          return a;
+        });
+        const effectiveContext = [...context, ...leadingCtx].slice(-12);
+        const effectiveAfter = [...trailingAfter, ...after].slice(0, 6);
+        const apiItems = entries.slice(firstMiss, lastMiss + 1).map((e) => e.item);
+
+        const freshRes = await translateBatch(settings, apiItems, effectiveContext, fetch, {
+          after: effectiveAfter,
+          mediaTitle,
+        });
         const fresh = freshRes && freshRes.translations ? freshRes.translations : {};
         usage = freshRes && freshRes.usage ? freshRes.usage : usage;
 
         const dbEntries = [];
         const now = Date.now();
-        for (const item of missing) {
-          const idStr = String(item.id);
+        for (let idx = firstMiss; idx <= lastMiss; idx++) {
+          const entry = entries[idx];
+          const idStr = String(entry.item.id);
+          if (entry.cached) continue;
           if (Object.prototype.hasOwnProperty.call(fresh, idStr)) {
             const val = fresh[idStr];
-            const key = cacheKey(settings, item.text);
             result[idStr] = val;
             if (val) {
-              putMemory(key, val);
-              dbEntries.push({ key, value: val, ts: now });
+              putMemory(entry.key, val);
+              dbEntries.push({ key: entry.key, value: val, ts: now });
             }
           }
         }
@@ -253,7 +294,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         }
       }
 
-      return { ok: true, translations: result, usage, cacheHits, apiCount: missing.length };
+      return { ok: true, translations: result, usage, cacheHits, apiCount: missingIdxList.length };
     })()
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: String((err && err.message) || err) }));

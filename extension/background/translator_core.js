@@ -200,7 +200,34 @@ const NON_SPEAKER_PARTICLE_RE =
 const ALL_CAPS_LABEL_RE = /^[A-Z][A-Z0-9 .'\-]{1,18}$/;
 const CJK_END_JOIN_RE = /[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af，。！？、；：」』）]$/;
 const CJK_START_JOIN_RE = /^[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af「『（]/;
-const DIALOGUE_DASH_RE = /^[-–—－]\s*\S/;
+const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+const DIALOGUE_DASH_RE = /^(?:[–—―─－﹣]+|[-‐‑‒]{2,}|[-‐‑‒]\s+|[-‐‑‒](?![0-9]))\s*\S/;
+const LEADING_DASH_RE = /^(?:(?:[–—―─－﹣]+|[-‐‑‒]{2,})\s*|[-‐‑‒]\s+|[-‐‑‒](?![0-9]))/;
+const TRAILING_DASH_RE = /(?:\s*(?:[–—―─－﹣]+|[-‐‑‒]{2,}|\s+[-‐‑‒]))+$/;
+const MID_EM_OR_MULTI_DASH_RE = /\s*(?:[–—―─－﹣]+|[-‐‑‒]{2,})\s*/g;
+const DASH_PUNCT_RE = /[，。！？、；：,.!?;:「『（(\[【」』）)\]】…]/;
+
+export function cleanTranslatedDashes(line) {
+  let s = String(line || "").trim();
+  if (!s) return "";
+  for (let i = 0; i < 4; i++) {
+    const next = s.replace(LEADING_DASH_RE, "").trimStart();
+    if (next === s) break;
+    s = next;
+  }
+  s = s.replace(TRAILING_DASH_RE, "").trim();
+  if (!s) return "";
+  s = s.replace(MID_EM_OR_MULTI_DASH_RE, (match, offset, full) => {
+    const beforeChar = offset > 0 ? full[offset - 1] : "";
+    const afterIdx = offset + match.length;
+    const afterChar = afterIdx < full.length ? full[afterIdx] : "";
+    if (!beforeChar || !afterChar) return "";
+    if (DASH_PUNCT_RE.test(beforeChar) || DASH_PUNCT_RE.test(afterChar)) return "";
+    if (CJK_CHAR_RE.test(beforeChar) || CJK_CHAR_RE.test(afterChar)) return "，";
+    return " ";
+  });
+  return s.replace(/[ \t\u00A0]{2,}/g, " ").trim();
+}
 
 export function collapseSingleSpeakerNewlines(text) {
   if (!text) return "";
@@ -208,32 +235,41 @@ export function collapseSingleSpeakerNewlines(text) {
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
-  if (lines.length <= 1) return lines[0] || "";
-  if (lines.some((line) => DIALOGUE_DASH_RE.test(line))) {
-    return lines.join("\n");
+  if (lines.length <= 1) return cleanTranslatedDashes(lines[0] || "");
+  const isMultiSpeaker = lines.slice(1).some((line) => DIALOGUE_DASH_RE.test(line));
+  const cleaned = lines.map(cleanTranslatedDashes).filter(Boolean);
+  if (!cleaned.length) return "";
+  if (isMultiSpeaker) {
+    return cleaned.join("\n");
   }
-  let acc = lines[0];
-  for (let i = 1; i < lines.length; i++) {
-    const next = lines[i];
+  let acc = cleaned[0];
+  for (let i = 1; i < cleaned.length; i++) {
+    const next = cleaned[i];
     const joiner = CJK_END_JOIN_RE.test(acc) && CJK_START_JOIN_RE.test(next) ? "" : " ";
     acc += joiner + next;
   }
-  return acc;
+  return cleanTranslatedDashes(acc);
 }
 
-export function stripTranslatedSpeakerPrefix(text) {
+export function stripTranslatedSpeakerPrefix(text, opts = {}) {
   if (!text) return "";
-  const cleaned = String(text)
+  const rawLines = String(text)
     .split("\n")
-    .map((rawLine) => {
-      const line = rawLine.trim();
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!rawLines.length) return "";
+  const hasMultiSpeakerDash =
+    rawLines.length > 1 && rawLines.slice(1).some((line) => DIALOGUE_DASH_RE.test(line));
+  const allowMultiline = Boolean(opts && opts.allowMultiline) || hasMultiSpeakerDash;
+
+  const cleanedLines = rawLines
+    .map((line) => {
       if (!line || isForeignPlaceholderOutput(line)) return "";
-      let dashPrefix = "";
       let body = line;
-      const dashMatch = line.match(/^([-–—－]\s+)(.+)$/);
-      if (dashMatch) {
-        dashPrefix = dashMatch[1];
-        body = dashMatch[2].trim();
+      for (let i = 0; i < 4; i++) {
+        const next = body.replace(LEADING_DASH_RE, "").trimStart();
+        if (next === body) break;
+        body = next;
       }
       if (!body || isForeignPlaceholderOutput(body)) return "";
 
@@ -264,12 +300,13 @@ export function stripTranslatedSpeakerPrefix(text) {
         }
         break;
       }
-      return body ? dashPrefix + body : line;
+      return cleanTranslatedDashes(body);
     })
-    .filter(Boolean)
-    .join("\n")
-    .trim();
-  return collapseSingleSpeakerNewlines(cleaned);
+    .filter(Boolean);
+
+  if (!cleanedLines.length) return "";
+  if (allowMultiline) return cleanedLines.join("\n");
+  return collapseSingleSpeakerNewlines(cleanedLines.join("\n"));
 }
 
 export function buildBatchSystemPrompt(settings) {
@@ -300,11 +337,11 @@ export function buildBatchSystemPrompt(settings) {
     "- I told you three times not to touch the arc reactor. → ✓ 我跟你说了三遍，别碰方舟反应堆（保留数字与专有名词）",
     "",
     "【翻译与格式铁律】",
-    "1. 忠实完整、不漏细节：必须逐一翻出原句中的每个实词、专有名词、人名/地名、数字、时间、双关/俏皮话、修饰限定词和因果转折，严禁为了压短字数而概括、略译或删词；同时结合 context 中的前几句对白补全省略主语与宾语，理顺人物关系、敬语/平语与情绪。",
-    "2. 单人单行，仅多人对话分行：单人台词必须输出为完整的一行，严禁擅自插入换行符 \\n；只有原文明确以「- 」区分多人对话时，才保留对应换行与「- 」。",
-    "3. 用词地道自然（中国人看剧一眼就懂，不硬翻译），不要为了凑短句而砍掉信息；去掉句尾多余的「。」，保留必要的「？」「！」。",
+    "1. 结合情景、忠实完整、不漏细节：先通读 scene（剧名/视频标题）、context（前文已译对白）、items（本批待译）与 after（下文预览），把握当前剧情情景、人物关系、说话对象与情绪基调（讽刺/严肃/调侃/亲密/上下级）再逐条翻译；context 与 after 仅供语境参考，只输出 items 对应的 i。必须逐一翻出原句中的每个实词、专有名词、人名/地名、数字、时间、双关/俏皮话、修饰限定词和因果转折，严禁为了压短字数概括、略译或删词；跨条长句前后语义必须连贯自然，称呼/术语/你您口吻与 context 已译 t 保持一致；多义短句（如 Come on / Right / Fine / いいよ / 大丈夫）按当前情景选唯一贴切含义；留意间隔字段 g（停顿秒数，g >= 3 通常为换场或长停顿），勿把上场主语误套到新场景。",
+    "2. 单人单行，仅多人对话分行：单人台词必须输出为完整的一行，严禁擅自插入换行符 \\n；仅当原文包含多人对话（含换行符 \\n）时才保留对应换行，行首不要加「- 」。",
+    "3. 用词地道自然（中国人看剧一眼就懂，不硬翻译），不要为了凑短句而砍掉信息；严禁使用破折号（——、—、--、―）或行首短横线（- ），停顿、打断或插话改用中文逗号「，」、空格或省略号「…」；去掉句尾多余的「。」，保留必要的「？」「！」。",
     "4. 仅在遇到纯音乐符号（♪）、纯舞台/音效提示（如 (sighs) / [music] / （笑）），以及 [speaking Japanese] / [in Spanish] / (speaks French) / [foreign language] 等外语占位标注时返回空字符串 \"\"，严禁输出「（日语对白）」「（外语对白）」等提示；凡是实际说出的词、短回应、称呼或感叹都必须忠实翻译，不得丢空。",
-    "5. 严禁在译文开头输出说话人姓名、角色名或标签（如「麻美：」「约翰：」「（男声）」「[旁白]」等）！即使原文带有听障字幕标注的人名，也必须彻底去掉，只输出台词本身；多人对话仅用「- 」分行区分。",
+    "5. 严禁在译文开头输出说话人姓名、角色名或标签（如「麻美：」「约翰：」「（男声）」「[旁白]」等）！即使原文带有听障字幕标注的人名，也必须彻底去掉，只输出台词本身；多人对话仅用换行区分，不加「- 」。",
   ];
 
   if (srcLang === "auto") {
@@ -361,10 +398,10 @@ export function buildRealtimeSystemPrompt(settings) {
     "",
     "【铁律】",
     "1. 只输出译文本身：不要引号、序号、注释、括号说明或原话。",
-    "2. 忠实完整、不漏细节：翻出所有具体词汇、专有名词、数字与语气细节，严禁为了压短字数概括删词；单人台词输出为一行（不要擅自换行），去掉句尾多余的「。」，保留必要的「？」「！」。",
+    "2. 忠实完整、不漏细节：翻出所有具体词汇、专有名词、数字与语气细节，严禁为了压短字数概括删词；单人台词输出为一行（不要擅自换行），严禁使用破折号（——、—、--、―）或行首短横线（- ），停顿或打断改用逗号、空格或省略号；去掉句尾多余的「。」，保留必要的「？」「！」。",
     "3. 绝对禁止回答、附和或与剧中角色对话！不要扮演助手。",
     "4. 遇到纯背景音乐、沉默、笑声、喘息等无对白音频时，只输出空字符串，严禁编造台词或输出「[音乐]」「（笑）」。",
-    "5. 严禁在译文开头输出说话人姓名、角色名或标签（如「麻美：」「约翰：」「（男声）」「[旁白]」等）！只输出台词本身；多人对话仅用「- 」分行区分。",
+    "5. 严禁在译文开头输出说话人姓名、角色名或标签（如「麻美：」「约翰：」「（男声）」「[旁白]」等）！只输出台词本身。",
   ];
   if (String(cfg.dramaContext || "").trim()) {
     lines.push("", "【剧集背景、角色关系与专有名词】", String(cfg.dramaContext).trim());
@@ -421,17 +458,42 @@ export function buildRealtimeSessionUpdate(settings) {
   };
 }
 
-export function buildBatchRequestBody(settings, items, context = []) {
+export function buildBatchRequestBody(settings, items, context = [], opts = {}) {
   const cfg = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   const model = String(cfg.model || "gpt-5.4-mini").trim();
+  const options = opts && typeof opts === "object" ? opts : {};
 
   const payload = {
     context: (context || [])
-      .slice(-8)
+      .slice(-12)
       .filter((c) => c && c.s)
-      .map((c) => ({ s: String(c.s), t: String(c.t || "") })),
-    items: (items || []).map((item) => ({ i: item.id, s: String(item.text || "") })),
+      .map((c) => {
+        const entry = { s: String(c.s), t: String(c.t || "") };
+        if (Number(c.g) >= 3) entry.g = Number(c.g);
+        return entry;
+      }),
+    items: (items || []).map((item) => {
+      const entry = { i: item.id, s: String(item.text || "") };
+      if (Number(item.gap) >= 3) entry.g = Number(item.gap);
+      return entry;
+    }),
   };
+
+  if (Array.isArray(options.after) && options.after.length > 0) {
+    const afterClean = options.after
+      .slice(0, 6)
+      .filter((a) => a && a.s)
+      .map((a) => {
+        const entry = { s: String(a.s) };
+        if (Number(a.g) >= 3) entry.g = Number(a.g);
+        return entry;
+      });
+    if (afterClean.length > 0) payload.after = afterClean;
+  }
+
+  if (String(options.mediaTitle || "").trim()) {
+    payload.scene = String(options.mediaTitle).trim().slice(0, 80);
+  }
 
   const body = {
     model,
@@ -440,7 +502,7 @@ export function buildBatchRequestBody(settings, items, context = []) {
       { role: "user", content: JSON.stringify(payload) },
     ],
     response_format: { type: "json_object" },
-    max_completion_tokens: 2048,
+    max_completion_tokens: 3072,
   };
 
   if (isReasoningModel(model)) {
@@ -452,7 +514,7 @@ export function buildBatchRequestBody(settings, items, context = []) {
   return body;
 }
 
-export function parseBatchTranslationResponse(rawContent, expectedIds = []) {
+export function parseBatchTranslationResponse(rawContent, expectedIds = [], sourceItems = null) {
   let text = String(rawContent || "").trim();
   if (!text) return {};
 
@@ -483,6 +545,15 @@ export function parseBatchTranslationResponse(rawContent, expectedIds = []) {
       ? new Set(expectedIds.map((id) => String(id)))
       : null;
 
+  const multilineIds = new Set();
+  if (Array.isArray(sourceItems)) {
+    for (const item of sourceItems) {
+      if (item && String(item.text || "").includes("\n")) {
+        multilineIds.add(String(item.id));
+      }
+    }
+  }
+
   const list = Array.isArray(parsed)
     ? parsed
     : Array.isArray(parsed && parsed.translations)
@@ -498,12 +569,20 @@ export function parseBatchTranslationResponse(rawContent, expectedIds = []) {
       const key = String(rawId);
       if (expectedSet && !expectedSet.has(key)) continue;
       const val = entry.t !== undefined ? entry.t : entry.text;
-      out[key] = typeof val === "string" ? stripTranslatedSpeakerPrefix(val.trim()) : "";
+      out[key] =
+        typeof val === "string"
+          ? stripTranslatedSpeakerPrefix(val.trim(), { allowMultiline: multilineIds.has(key) })
+          : "";
     }
   } else if (parsed && typeof parsed === "object") {
     for (const [k, v] of Object.entries(parsed)) {
-      if (expectedSet && !expectedSet.has(String(k))) continue;
-      if (typeof v === "string") out[String(k)] = stripTranslatedSpeakerPrefix(v.trim());
+      const key = String(k);
+      if (expectedSet && !expectedSet.has(key)) continue;
+      if (typeof v === "string") {
+        out[key] = stripTranslatedSpeakerPrefix(v.trim(), {
+          allowMultiline: multilineIds.has(key),
+        });
+      }
     }
   }
 
@@ -514,7 +593,13 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function translateBatch(settings, items, context = [], fetchImpl = fetch) {
+export async function translateBatch(
+  settings,
+  items,
+  context = [],
+  fetchImpl = fetch,
+  opts = {}
+) {
   const cfg = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   const apiKey = effectiveApiKey(cfg);
   if (!apiKey) {
@@ -528,7 +613,7 @@ export async function translateBatch(settings, items, context = [], fetchImpl = 
   }
 
   const endpoint = `${normalizedBaseUrl(cfg.baseUrl)}/chat/completions`;
-  const reqBody = buildBatchRequestBody(cfg, items, context);
+  const reqBody = buildBatchRequestBody(cfg, items, context, opts);
   const expectedIds = items.map((x) => x.id);
   let droppedResponseFormat = false;
 
@@ -558,7 +643,7 @@ export async function translateBatch(settings, items, context = [], fetchImpl = 
           Number(data && data.usage && data.usage.completion_tokens) || 0
         );
         return {
-          translations: parseBatchTranslationResponse(content, expectedIds),
+          translations: parseBatchTranslationResponse(content, expectedIds, items),
           usage: {
             promptTokens,
             completionTokens,

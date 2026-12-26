@@ -2,6 +2,19 @@
 
 All notable changes to KumoSub are documented in this file.
 
+## [1.4.1] - 2026-12-26
+
+### Fixed
+- **Eliminated Intrusive Dashes (`——`, `—`, `–`, `―`, `─`, `--`, `- `) From Netflix & Translated Subtitles**:
+  - Added `cleanSubtitleDashes` (`extension/content/parsers.js`) and `cleanTranslatedDashes` (`extension/background/translator_core.js`) to strip leading/trailing dialogue and em dashes (including Japanese `―` U+2015 and box-drawing `─` U+2500) and cleanly replace mid-sentence dashes (comma in CJK, empty next to punctuation, space in Latin) while preserving negative numbers (`-5℃`) and hyphenated words (`Wi-Fi`, `F-22`, `well-known`).
+  - Kept genuine multi-speaker cues cleanly separated across two lines without leading `- ` prefixes (tracking `hadLeadingDash` in `parseTTML` and `sourceItems` multiline flags in `parseBatchTranslationResponse`), while unwrapping single-speaker continuations starting line 1 with `--` / `—`.
+  - Updated batch, realtime, and desktop fansub prompts (`translator_core.js`, `src/kumosub/engines/translator.py`) to explicitly ban dashes and leading `- `.
+- **Context- & Scene-Aware Sequential Translation Overhaul**:
+  - Switched scheduler concurrency from `2` to **`1`** (`extension/content/content.js`) so every batch receives completed `t` translations from prior batches in `context`, ensuring consistent terminology, character names, pronouns, and tone.
+  - Upgraded `TimelineStore.pickNextBatch` (`parsers.js`) with bidirectional context (`contextSize: 12` before + `afterSize: 4` read-only look-ahead), sentence-boundary alignment (`alignSentence: true`, extends up to `+3` cues across `<= 2.0s` gaps), pause-gap markers (`g >= 3s` for scene shifts), and read-only `scene` media title detection (Netflix/YouTube DOM without mutating `dramaContext`).
+  - Scoped IndexedDB cache keys (`v5|`) by `mediaKey` + `prevSig` + `text` + `nextSig` so polysemous short lines never poison different scenes, and sent contiguous `firstMiss..lastMiss` slices in `service_worker.js` so cached hits never leave Swiss-cheese dialogue gaps.
+  - Raised `max_completion_tokens` from `2048` to `3072` and strengthened scene/tone/pronoun coherence instructions in `buildBatchSystemPrompt`.
+
 ## [1.4.0] - 2026-12-26
 
 ### Added

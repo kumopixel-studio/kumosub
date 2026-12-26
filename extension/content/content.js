@@ -109,7 +109,7 @@
     translated: new Map(),
     inFlight: new Set(),
     activeRequests: 0,
-    maxConcurrentRequests: 2,
+    maxConcurrentRequests: 1,
     captureMode: "idle", // "netflix_manifest" | "youtube_direct" | "network" | "texttrack" | "import" | "dom" | "idle"
     lastTrackBaseUrl: "",
     isNetflix: /(^|\.)netflix\.com$/i.test(String(location.hostname || "")),
@@ -980,6 +980,30 @@
     });
   }
 
+  function detectMediaTitle() {
+    let raw = "";
+    if (state.isNetflix) {
+      const el = document.querySelector('[data-uia="video-title"]');
+      raw = (el && (el.innerText || el.textContent)) || "";
+      if (!raw) raw = String(document.title || "").replace(/\s*[-|]\s*Netflix$/i, "");
+    } else if (state.isYouTube) {
+      const el = document.querySelector(
+        "h1.ytd-watch-metadata yt-formatted-string, #title h1 yt-formatted-string, ytd-reel-video-renderer[is-active] h2"
+      );
+      raw = (el && (el.innerText || el.textContent)) || "";
+      if (!raw) raw = String(document.title || "").replace(/\s*-\s*YouTube$/i, "");
+    } else {
+      raw = String(document.title || "");
+    }
+    return raw.replace(/\s+/g, " ").trim().slice(0, 80);
+  }
+
+  function getCurrentMediaKey() {
+    if (state.isNetflix) return `nf:${state.netflixWatchId || location.pathname}`;
+    if (state.isYouTube) return `yt:${state.youtubeVideoId || location.pathname}`;
+    return `${location.hostname}${location.pathname}`;
+  }
+
   // --- Bounded Look-Ahead Batch Pre-Translation Scheduler (3 min ahead) ---
   function kickScheduler() {
     if (!canTranslate()) return;
@@ -1010,14 +1034,15 @@
       if (c.end < currentTime - 1 || c.start > currentTime + 6) return false;
       return !state.translated.has(c.id) && !state.inFlight.has(c.id);
     });
-    const batchSize = nearUntranslated ? 4 : 12;
+    const batchSize = nearUntranslated ? 5 : 14;
     const batch = state.timeline.pickNextBatch(
       currentTime,
       state.translated,
       state.inFlight,
       batchSize,
-      6,
-      LOOK_AHEAD_SECONDS
+      12,
+      LOOK_AHEAD_SECONDS,
+      { alignSentence: true, afterSize: 4 }
     );
     if (!batch || batch.items.length === 0) return;
 
@@ -1044,6 +1069,9 @@
       type: "TRANSLATE_BATCH",
       items: realItems,
       context: batch.context,
+      after: batch.after || [],
+      mediaTitle: detectMediaTitle(),
+      mediaKey: getCurrentMediaKey(),
     })
       .then((resp) => {
         if (resp && resp.ok && resp.translations) {

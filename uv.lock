@@ -186,7 +186,7 @@ wheels = [
 
 [[package]]
 name = "kumosub"
-version = "1.4.0"
+version = "1.4.1"
 source = { editable = "." }
 dependencies = [
     { name = "httpx", extra = ["socks"] },

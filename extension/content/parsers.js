@@ -44,20 +44,37 @@
     /[的了着过是有没不把被给让说听看想要会能就也都太很别请这那我你他她它哪吗呢吧啊嘛はがをにでとものてだ]|です|ます/;
   const CJK_END_JOIN_RE = /[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af，。！？、；：」』）]$/;
   const CJK_START_JOIN_RE = /^[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af「『（]/;
-  const DIALOGUE_DASH_RE = /^[-–—－]\s*\S/;
+  const DIALOGUE_DASH_RE = /^(?:[–—―─－﹣]+|[-‐‑‒]{2,}|[-‐‑‒]\s+|[-‐‑‒](?![0-9]))\s*\S/;
+  const LEADING_DASH_RE = /^(?:(?:[–—―─－﹣]+|[-‐‑‒]{2,})\s*|[-‐‑‒]\s+|[-‐‑‒](?![0-9]))/;
+  const TRAILING_DASH_RE = /(?:\s*(?:[–—―─－﹣]+|[-‐‑‒]{2,}|\s+[-‐‑‒]))+$/;
+  const MID_EM_OR_MULTI_DASH_RE = /\s*(?:[–—―─－﹣]+|[-‐‑‒]{2,})\s*/g;
+  const DASH_PUNCT_RE = /[，。！？、；：,.!?;:「『（(\[【」』）)\]】…]/;
 
-  function normalizeSingleSpeakerLineBreaks(text) {
-    if (!text) return "";
-    const lines = String(text)
-      .split("\n")
-      .map(function (line) {
-        return line.trim();
-      })
-      .filter(Boolean);
-    if (lines.length <= 1) return lines[0] || "";
-    if (lines.some(function (line) { return DIALOGUE_DASH_RE.test(line); })) {
-      return lines.join("\n");
+  function cleanSubtitleDashes(line) {
+    let s = String(line || "").trim();
+    if (!s) return "";
+    // Loop-strip leading dialogue/em dashes while preserving negative numbers like "-5℃".
+    for (let i = 0; i < 4; i++) {
+      const next = s.replace(LEADING_DASH_RE, "").trimStart();
+      if (next === s) break;
+      s = next;
     }
+    s = s.replace(TRAILING_DASH_RE, "").trim();
+    if (!s) return "";
+    s = s.replace(MID_EM_OR_MULTI_DASH_RE, function (match, offset, full) {
+      const beforeChar = offset > 0 ? full[offset - 1] : "";
+      const afterIdx = offset + match.length;
+      const afterChar = afterIdx < full.length ? full[afterIdx] : "";
+      if (!beforeChar || !afterChar) return "";
+      if (DASH_PUNCT_RE.test(beforeChar) || DASH_PUNCT_RE.test(afterChar)) return "";
+      if (CJK_CHAR_RE.test(beforeChar) || CJK_CHAR_RE.test(afterChar)) return "，";
+      return " ";
+    });
+    return s.replace(/[ \t\u00A0]{2,}/g, " ").trim();
+  }
+
+  function joinSingleSpeakerLines(lines) {
+    if (!lines.length) return "";
     let acc = lines[0];
     for (let i = 1; i < lines.length; i++) {
       const next = lines[i];
@@ -67,18 +84,37 @@
     return acc;
   }
 
+  function normalizeSingleSpeakerLineBreaks(text) {
+    if (!text) return "";
+    const lines = String(text)
+      .split("\n")
+      .map(function (line) {
+        return line.trim();
+      })
+      .filter(Boolean);
+    if (lines.length <= 1) return cleanSubtitleDashes(lines[0] || "");
+    const isMultiSpeaker = lines.slice(1).some(function (line) {
+      return DIALOGUE_DASH_RE.test(line);
+    });
+    const cleaned = lines.map(cleanSubtitleDashes).filter(Boolean);
+    if (!cleaned.length) return "";
+    if (isMultiSpeaker) {
+      return cleaned.join("\n");
+    }
+    return cleanSubtitleDashes(joinSingleSpeakerLines(cleaned));
+  }
+
   function stripSingleLineSpeakerLabel(rawLine) {
     const line = String(rawLine || "").trim();
     if (!line || isForeignLanguagePlaceholder(line)) return line;
 
-    let dashPrefix = "";
     let body = line;
-    const dashMatch = line.match(/^([-–—－]\s+)(.+)$/);
-    if (dashMatch) {
-      dashPrefix = dashMatch[1];
-      body = dashMatch[2].trim();
+    for (let i = 0; i < 4; i++) {
+      const next = body.replace(LEADING_DASH_RE, "").trimStart();
+      if (next === body) break;
+      body = next;
     }
-    if (!body || isForeignLanguagePlaceholder(body)) return line;
+    if (!body || isForeignLanguagePlaceholder(body)) return cleanSubtitleDashes(line);
 
     for (let pass = 0; pass < 2; pass++) {
       let changed = false;
@@ -125,7 +161,7 @@
       if (!changed) break;
     }
 
-    return body ? dashPrefix + body : line;
+    return cleanSubtitleDashes(body);
   }
 
   function stripSdhSpeakerLabels(text) {
@@ -160,7 +196,18 @@
         return line.replace(/[ \t\u00A0]+/g, " ").trim();
       })
       .filter(Boolean);
-    return normalizeSingleSpeakerLineBreaks(stripSdhSpeakerLabels(lines.join("\n").trim()));
+    // Detect multi-speaker breaks BEFORE stripping dashes per line.
+    const isMultiSpeaker =
+      lines.length > 1 &&
+      lines.slice(1).some(function (line) {
+        return DIALOGUE_DASH_RE.test(line);
+      });
+    const cleanedLines = lines.map(stripSingleLineSpeakerLabel).filter(Boolean);
+    if (!cleanedLines.length) return "";
+    if (isMultiSpeaker) {
+      return cleanedLines.join("\n");
+    }
+    return cleanSubtitleDashes(joinSingleSpeakerLines(cleanedLines));
   }
 
   function parseTimestamp(raw, tickRate, frameRate) {
@@ -360,9 +407,11 @@
         if (!Number.isNaN(dur)) end = start + dur;
       }
       if (Number.isNaN(start) || Number.isNaN(end) || end <= start) continue;
+      const hadLeadingDash =
+        /^\s*(?:<[^>]+>\s*)*(?:[–—―─－﹣]+|[-‐‑‒]{2,}|[-‐‑‒]\s+|[-‐‑‒](?![0-9]))/.test(inner);
       const text = stripRubyAndTags(inner);
       if (!text) continue;
-      rawCues.push({ start, end, text });
+      rawCues.push({ start, end, text, hadLeadingDash });
     }
 
     // Merge consecutive same-timestamp TTML <p> elements (e.g. shadow duplicates or split lines).
@@ -389,12 +438,19 @@
             existingLines.push(line);
           }
         }
-        prev.text = normalizeSingleSpeakerLineBreaks(existingLines.join("\n"));
+        if (prev.hadLeadingDash || cur.hadLeadingDash) {
+          prev.hadLeadingDash = true;
+          prev.text = existingLines.join("\n");
+        } else {
+          prev.text = normalizeSingleSpeakerLineBreaks(existingLines.join("\n"));
+        }
         continue;
       }
       cues.push(cur);
     }
-    return cues;
+    return cues.map(function (c) {
+      return { start: c.start, end: c.end, text: c.text };
+    });
   }
 
   function parseYouTubeJson3(jsonText) {
@@ -1110,9 +1166,14 @@
       return active;
     }
 
-    pickNextBatch(timeSec, translatedMap, inFlightSet, batchSize, contextSize, lookAheadSec) {
+    pickNextBatch(timeSec, translatedMap, inFlightSet, batchSize, contextSize, lookAheadSec, opts) {
       const limit = batchSize > 0 ? batchSize : 20;
       const ctxLimit = contextSize >= 0 ? contextSize : 6;
+      const options = opts && typeof opts === "object" ? opts : {};
+      const alignSentence = Boolean(options.alignSentence);
+      const afterLimit = Number.isFinite(Number(options.afterSize))
+        ? Math.max(0, Number(options.afterSize))
+        : 0;
       const now = Number.isNaN(timeSec) ? 0 : timeSec;
       const startWindow = Math.max(0, now - 2.0);
       const hasLookAhead = Number(lookAheadSec) > 0;
@@ -1130,26 +1191,82 @@
 
       if (firstIdx === -1) return null;
 
+      const cues = this._cues;
+      const wrapItem = (idx) => {
+        const c = cues[idx];
+        const prev = idx > 0 ? cues[idx - 1] : null;
+        const next = idx + 1 < cues.length ? cues[idx + 1] : null;
+        const gap =
+          prev && c.start - prev.end >= 3
+            ? Math.round((c.start - prev.end) * 10) / 10
+            : 0;
+        return {
+          id: c.id,
+          text: c.text,
+          prevText: prev ? prev.text : "",
+          nextText: next ? next.text : "",
+          gap,
+        };
+      };
+
       const items = [];
-      for (let i = firstIdx; i < this._cues.length && items.length < limit; i++) {
-        const c = this._cues[i];
+      let lastIdx = firstIdx;
+      for (let i = firstIdx; i < cues.length && items.length < limit; i++) {
+        const c = cues[i];
         if (c.start > maxStart) break;
         if (translatedMap.has(c.id) || inFlightSet.has(c.id)) continue;
-        items.push({ id: c.id, text: c.text });
+        items.push(wrapItem(i));
+        lastIdx = i;
       }
       if (items.length === 0) return null;
+
+      if (alignSentence) {
+        let extra = 0;
+        const SENTENCE_END_RE = /[.?!。？！…」』"'”）]$/;
+        while (extra < 3 && lastIdx + 1 < cues.length) {
+          const tail = cues[lastIdx];
+          if (SENTENCE_END_RE.test(String(tail.text || "").trim())) break;
+          const nextCue = cues[lastIdx + 1];
+          if (nextCue.start > maxStart) break;
+          if (translatedMap.has(nextCue.id) || inFlightSet.has(nextCue.id)) break;
+          if (nextCue.start - tail.end > 2.0) break;
+          items.push(wrapItem(lastIdx + 1));
+          lastIdx++;
+          extra++;
+        }
+      }
 
       const context = [];
       const ctxStart = Math.max(0, firstIdx - ctxLimit);
       for (let i = ctxStart; i < firstIdx; i++) {
-        const c = this._cues[i];
-        context.push({
+        const c = cues[i];
+        const prev = i > 0 ? cues[i - 1] : null;
+        const g =
+          prev && c.start - prev.end >= 3
+            ? Math.round((c.start - prev.end) * 10) / 10
+            : 0;
+        const entry = {
           s: c.text,
           t: translatedMap.has(c.id) ? translatedMap.get(c.id) : "",
-        });
+        };
+        if (g >= 3) entry.g = g;
+        context.push(entry);
       }
 
-      return { items, context };
+      const after = [];
+      for (let i = lastIdx + 1; i < cues.length && after.length < afterLimit; i++) {
+        const c = cues[i];
+        const prev = i > 0 ? cues[i - 1] : null;
+        const g =
+          prev && c.start - prev.end >= 3
+            ? Math.round((c.start - prev.end) * 10) / 10
+            : 0;
+        const entry = { s: c.text };
+        if (g >= 3) entry.g = g;
+        after.push(entry);
+      }
+
+      return { items, context, after };
     }
   }
 
@@ -1197,6 +1314,7 @@
   const api = {
     stripRubyAndTags,
     stripSdhSpeakerLabels,
+    cleanSubtitleDashes,
     normalizeSingleSpeakerLineBreaks,
     parseTimestamp,
     parseVTT,

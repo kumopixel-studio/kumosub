@@ -15,6 +15,7 @@ import {
   buildBatchSystemPrompt,
   buildRealtimeSessionUpdate,
   buildRealtimeWsUrl,
+  cleanTranslatedDashes,
   collapseSingleSpeakerNewlines,
   effectiveApiKey,
   estimateUsageCostUsd,
@@ -28,6 +29,7 @@ const require = createRequire(import.meta.url);
 const {
   stripRubyAndTags,
   stripSdhSpeakerLabels,
+  cleanSubtitleDashes,
   normalizeSingleSpeakerLineBreaks,
   parseVTT,
   parseSRT,
@@ -54,7 +56,7 @@ const {
 test("stripRubyAndTags strips Japanese furigana and preserves speaker lines", () => {
   const input =
     '<ruby>半沢<rp>(</rp><rt>はんざわ</rt><rp>)</rp></ruby>さん<br/>- <span tts:ruby="text">おおわだ</span>大和田です';
-  assert.equal(stripRubyAndTags(input), "半沢さん\n- 大和田です");
+  assert.equal(stripRubyAndTags(input), "半沢さん\n大和田です");
 });
 
 test("parseVTT handles MM:SS.mmm, NOTE blocks, ruby tags, and multi-line speakers", () => {
@@ -73,7 +75,7 @@ NOTE comment block
   assert.equal(cues.length, 2);
   assert.equal(cues[0].start, 1.2);
   assert.equal(cues[0].end, 3.5);
-  assert.equal(cues[0].text, "- 大丈夫？\n- うん、平気");
+  assert.equal(cues[0].text, "大丈夫？\nうん、平気");
   assert.equal(cues[1].start, 64);
   assert.equal(cues[1].end, 66.25);
 });
@@ -126,7 +128,7 @@ test("parseYouTubeJson3, parseBilibiliJson, and parseSRT", () => {
 `;
   const srtCues = parseSRT(srt);
   assert.equal(srtCues.length, 2);
-  assert.equal(srtCues[1].text, "- いいよ\n- 本当に？");
+  assert.equal(srtCues[1].text, "いいよ\n本当に？");
 
   assert.equal(parseSubtitlePayload(yt, "https://www.youtube.com/api/timedtext").length, 2);
   assert.equal(parseSubtitlePayload(bili, "https://aisubtitle.hdslb.com/bfs/subtitle/1.json").length, 1);
@@ -180,7 +182,7 @@ test("translator_core builds GPT-5.4 reasoning_effort=none vs legacy temperature
   assert.equal(gpt5Body.reasoning_effort, "none");
   assert.equal(gpt5Body.temperature, undefined);
   assert.deepEqual(gpt5Body.response_format, { type: "json_object" });
-  assert.equal(gpt5Body.max_completion_tokens, 2048);
+  assert.equal(gpt5Body.max_completion_tokens, 3072);
   assert.ok(gpt5Body.messages[0].content.includes("算了，也没辙"));
   assert.ok(gpt5Body.messages[0].content.includes("重启人生"));
 
@@ -247,7 +249,7 @@ test("translateBatch sends request with mock fetch and returns translations + us
   assert.equal(capturedBody.reasoning_effort, "none");
   assert.deepEqual(out.translations, {
     10: "算了，也没辙",
-    11: "- 没事吧？\n- 嗯，挺好的",
+    11: "没事吧？\n嗯，挺好的",
   });
   assert.equal(out.usage.promptTokens, 1000);
   assert.equal(out.usage.completionTokens, 200);
@@ -517,7 +519,7 @@ test("parseTTML merges same-timestamp lines and drops shadow duplicates", () => 
   const cues = parseTTML(xml);
   assert.equal(cues.length, 2);
   assert.equal(cues[0].text, "大丈夫？");
-  assert.equal(cues[1].text, "- 行くよ\n- 待ってよ");
+  assert.equal(cues[1].text, "行くよ\n待ってよ");
 });
 
 test("TimelineStore fuzzy-deduplicates and caps getActiveCues(t, 2)", () => {
@@ -545,12 +547,12 @@ test("stripSdhSpeakerLabels removes SDH speaker prefixes while preserving placeh
   assert.equal(stripSdhSpeakerLabels("JOHN: Wait a second!"), "Wait a second!");
   assert.equal(
     stripSdhSpeakerLabels("- DR. SMITH: Go!\n- SARAH: Coming!"),
-    "- Go!\n- Coming!"
+    "Go!\nComing!"
   );
   assert.equal(stripSdhSpeakerLabels("（麻美）ちょっと待ってよ"), "ちょっと待ってよ");
   assert.equal(stripSdhSpeakerLabels("麻美：ちょっと待ってよ"), "ちょっと待ってよ");
   assert.equal(stripSdhSpeakerLabels("[John] Hey there"), "Hey there");
-  assert.equal(stripSdhSpeakerLabels("- [John] Wait!"), "- Wait!");
+  assert.equal(stripSdhSpeakerLabels("- [John] Wait!"), "Wait!");
   assert.equal(stripSdhSpeakerLabels("[speaking Japanese]"), "[speaking Japanese]");
   assert.equal(stripSdhSpeakerLabels("Wait: what?"), "Wait: what?");
   assert.equal(stripSdhSpeakerLabels("12:30"), "12:30");
@@ -562,7 +564,7 @@ test("stripTranslatedSpeakerPrefix and parseBatchTranslationResponse drop stray 
   assert.equal(stripTranslatedSpeakerPrefix("麻美：算了，也没辙"), "算了，也没辙");
   assert.equal(
     stripTranslatedSpeakerPrefix("- 麻美：没事吧？\n- 夏希：没事"),
-    "- 没事吧？\n- 没事"
+    "没事吧？\n没事"
   );
   assert.equal(stripTranslatedSpeakerPrefix("（旁白）三年后"), "三年后");
   assert.equal(stripTranslatedSpeakerPrefix("【男声】谁啊？"), "谁啊？");
@@ -604,11 +606,11 @@ test("single-speaker line breaks unwrap while multi-speaker dashes stay split", 
   );
   assert.equal(
     normalizeSingleSpeakerLineBreaks("- 行こう\n- 待ってよ"),
-    "- 行こう\n- 待ってよ"
+    "行こう\n待ってよ"
   );
   assert.equal(
     normalizeSingleSpeakerLineBreaks("First speaker\n- Second speaker"),
-    "First speaker\n- Second speaker"
+    "First speaker\nSecond speaker"
   );
 
   const xml = `<?xml version="1.0" encoding="utf-8"?>
@@ -939,4 +941,89 @@ test("extractYouTubeVideoId, extractYouTubeCaptionTracks, and selectBestYouTubeT
     { sourceLanguage: "auto", targetLanguage: "简体中文" }
   );
   assert.equal(pickFromTlang.vssId, ".en");
+});
+
+test("cleanSubtitleDashes and cleanTranslatedDashes strip intrusive dashes while preserving hyphens/negatives", () => {
+  // Leading dashes (em, horizontal bar U+2015, box U+2500, double, single+space)
+  assert.equal(cleanSubtitleDashes("——可是，真的可以吗？"), "可是，真的可以吗？");
+  assert.equal(cleanSubtitleDashes("――いや"), "いや");
+  assert.equal(cleanSubtitleDashes("──等等"), "等等");
+  assert.equal(cleanSubtitleDashes("—— - 等等"), "等等");
+  assert.equal(cleanTranslatedDashes("- 算了"), "算了");
+
+  // Trailing dashes
+  assert.equal(cleanTranslatedDashes("我本来只是想——"), "我本来只是想");
+  assert.equal(cleanSubtitleDashes("Wait--"), "Wait");
+  assert.equal(cleanSubtitleDashes("いや、それは――"), "いや、それは");
+
+  // Mid-sentence dashes -> comma (CJK), empty (next to punct), space (Latin)
+  assert.equal(cleanTranslatedDashes("他——好吧，他疯了"), "他，好吧，他疯了");
+  assert.equal(cleanTranslatedDashes("什么？——没有"), "什么？没有");
+  assert.equal(cleanSubtitleDashes("Wait—what?"), "Wait what?");
+
+  // Single-speaker continuation starting line 1 with "--" / "—" unwraps to 1 line
+  assert.equal(
+    stripRubyAndTags("--I didn't mean<br/>to hurt you"),
+    "I didn't mean to hurt you"
+  );
+
+  // Preserve negative numbers & hyphenated terms
+  assert.equal(cleanSubtitleDashes("-5℃"), "-5℃");
+  assert.equal(cleanTranslatedDashes("零下-5度"), "零下-5度");
+  assert.equal(cleanSubtitleDashes("Wi-Fi F-22 well-known"), "Wi-Fi F-22 well-known");
+
+  // Multi-speaker translation stays 2 lines without dashes when sourceItems marks multiline
+  const parsed = parseBatchTranslationResponse(
+    JSON.stringify({ translations: [{ i: 7, t: "没事吧？\n嗯，挺好的" }] }),
+    [7],
+    [{ id: 7, text: "大丈夫？\nうん、大丈夫" }]
+  );
+  assert.equal(parsed["7"], "没事吧？\n嗯，挺好的");
+});
+
+test("pickNextBatch aligns sentences, attaches neighbor/gap metadata, and includes after context", () => {
+  const store = new TimelineStore();
+  store.addCues([
+    { start: 0.0, end: 1.5, text: "Prior line." },
+    { start: 5.0, end: 6.5, text: "When I told him" }, // gap = 3.5s from prior
+    { start: 6.6, end: 8.0, text: "he refused to listen." },
+    { start: 8.5, end: 10.0, text: "What a mess." },
+    { start: 10.2, end: 11.5, text: "Let's fix it." },
+  ]);
+
+  const translated = new Map([[1, "上一句"]]);
+  const batch = store.pickNextBatch(4.5, translated, new Set(), 1, 5, 180, {
+    alignSentence: true,
+    afterSize: 2,
+  });
+  assert.ok(batch);
+  // Extended from batchSize=1 to finish "When I told him" + "he refused to listen."
+  assert.deepEqual(
+    batch.items.map((x) => x.text),
+    ["When I told him", "he refused to listen."]
+  );
+  assert.equal(batch.items[0].prevText, "Prior line.");
+  assert.equal(batch.items[0].nextText, "he refused to listen.");
+  assert.equal(batch.items[0].gap, 3.5);
+  assert.deepEqual(batch.context, [{ s: "Prior line.", t: "上一句" }]);
+  assert.deepEqual(batch.after, [{ s: "What a mess." }, { s: "Let's fix it." }]);
+
+  const body = buildBatchRequestBody(
+    { model: "gpt-5.4-mini" },
+    batch.items,
+    Array.from({ length: 14 }, (_, idx) => ({ s: `c${idx}`, t: `t${idx}`, g: idx === 5 ? 4.2 : 0 })),
+    { after: batch.after, mediaTitle: "Iron Man" }
+  );
+  const userPayload = JSON.parse(body.messages[1].content);
+  assert.equal(userPayload.context.length, 12);
+  assert.equal(userPayload.context[3].g, 4.2); // idx 5 in last-12 (idx 2..13) is position 3
+  assert.equal(userPayload.items[0].g, 3.5);
+  assert.deepEqual(userPayload.after, [{ s: "What a mess." }, { s: "Let's fix it." }]);
+  assert.equal(userPayload.scene, "Iron Man");
+  assert.equal(body.max_completion_tokens, 3072);
+
+  const sysPrompt = buildBatchSystemPrompt({});
+  assert.ok(sysPrompt.includes("情景"));
+  assert.ok(sysPrompt.includes("after"));
+  assert.ok(sysPrompt.includes("破折号"));
 });
