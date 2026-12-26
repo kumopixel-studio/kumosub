@@ -11,7 +11,8 @@ from collections.abc import Awaitable, Callable
 import httpx
 from openai import AsyncOpenAI
 
-from kumosub.config import AppConfig
+from kumosub.config import AppConfig, extract_keywords
+from kumosub.engines.realtime_asr import uses_languages_array
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,11 @@ class SegmentTranscriber:
         self._seq = 0
 
         proxy = config.normalized_proxy()
-        http_client = httpx.AsyncClient(proxy=proxy, timeout=30.0) if proxy else httpx.AsyncClient(timeout=30.0)
+        http_client = (
+            httpx.AsyncClient(proxy=proxy, timeout=30.0)
+            if proxy
+            else httpx.AsyncClient(timeout=30.0)
+        )
         self._http_client = http_client
         self._client = AsyncOpenAI(
             api_key=config.effective_api_key(),
@@ -91,13 +96,23 @@ class SegmentTranscriber:
             try:
                 wav_data = pcm24k_to_wav_bytes(pcm24k)
                 bio = io.BytesIO(wav_data)
+                model = self._config.asr_model_segment.strip() or "gpt-transcribe"
                 kwargs: dict = {
-                    "model": self._config.asr_model_segment.strip() or "gpt-transcribe",
+                    "model": model,
                     "file": ("segment.wav", bio, "audio/wav"),
                 }
                 lang = self._config.source_language.strip()
                 if lang and lang.lower() != "auto":
-                    kwargs["language"] = lang
+                    if uses_languages_array(model):
+                        # `gpt-transcribe` requires `languages` array (never `language`).
+                        kwargs["languages"] = [lang]
+                    else:
+                        kwargs["language"] = lang
+
+                if uses_languages_array(model):
+                    keywords = extract_keywords(self._config.drama_context)
+                    if keywords:
+                        kwargs["keywords"] = keywords
 
                 prompt_parts: list[str] = []
                 if self._config.drama_context.strip():

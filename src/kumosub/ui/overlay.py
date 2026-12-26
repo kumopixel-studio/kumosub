@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from kumosub.config import MODE_REALTIME, AppConfig
+from kumosub.config import MODE_REALTIME, MODE_SEGMENT, MODE_SIMULTANEOUS, AppConfig
 from kumosub.models import SubtitleEntry
 from kumosub.ui.win32_utils import set_click_through
 
@@ -135,10 +135,10 @@ class OverlayWindow(QWidget):
         self._bilingual_btn.clicked.connect(self.toggle_bilingual_requested.emit)
         tb_layout.addWidget(self._bilingual_btn)
 
-        self._mode_btn = QPushButton("流式", self._toolbar)
+        self._mode_btn = QPushButton("同传", self._toolbar)
         self._mode_btn.setStyleSheet(btn_style)
         self._mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._mode_btn.setToolTip("点击切换：极速流式 / 分句精翻")
+        self._mode_btn.setToolTip("点击切换：同声传译 / 流式精翻 / 分句精翻")
         self._mode_btn.clicked.connect(self.toggle_mode_requested.emit)
         tb_layout.addWidget(self._mode_btn)
 
@@ -236,7 +236,11 @@ class OverlayWindow(QWidget):
     def apply_config(self, config: AppConfig) -> None:
         self._config = config
         self._bilingual_btn.setText("双语" if config.bilingual else "仅中文")
-        mode_text = "流式" if config.normalized_mode() == MODE_REALTIME else "分句"
+        mode_text = {
+            MODE_SIMULTANEOUS: "同传",
+            MODE_REALTIME: "流式",
+            MODE_SEGMENT: "分句",
+        }.get(config.normalized_mode(), "同传")
         self._mode_btn.setText(mode_text)
 
         hist_font = QFont("Microsoft YaHei UI", max(10, int(config.source_font_size) - 2))
@@ -345,9 +349,8 @@ class OverlayWindow(QWidget):
             self._zh_label.setStyleSheet("color: rgba(210, 220, 235, 190);")
             self._zh_label.setText("...")
         else:
-            self._zh_label.setStyleSheet("color: rgba(210, 220, 235, 165);")
-            self._zh_label.setText("翻译中...")
-        self._zh_label.setVisible(True)
+            self._zh_label.setText("")
+        self._zh_label.setVisible(bool(zh_text) or not show_src)
 
     def _update_toolbar_visibility(self) -> None:
         if self._click_through:

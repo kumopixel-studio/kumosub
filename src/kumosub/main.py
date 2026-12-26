@@ -9,7 +9,14 @@ from datetime import datetime
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QApplication, QFileDialog, QSystemTrayIcon
 
-from kumosub.config import MODE_REALTIME, MODE_SEGMENT, AppConfig, load_config, save_config
+from kumosub.config import (
+    MODE_REALTIME,
+    MODE_SEGMENT,
+    MODE_SIMULTANEOUS,
+    AppConfig,
+    load_config,
+    save_config,
+)
 from kumosub.pipeline import SubtitlePipeline
 from kumosub.ui.overlay import OverlayWindow
 from kumosub.ui.settings_dialog import SettingsDialog
@@ -80,6 +87,12 @@ class KumoSubApp(QObject):
         self._pipeline.error_occurred.connect(lambda msg: self._overlay.show_toast(msg, 4200))
         self._pipeline.running_changed.connect(self._on_running_changed)
         self._pipeline.level_updated.connect(self._on_level_updated)
+        self._pipeline.mode_auto_fallback.connect(self._on_mode_auto_fallback)
+
+    def _on_mode_auto_fallback(self, new_mode: str, msg: str) -> None:
+        self._config.mode = new_mode
+        self._overlay.apply_config(self._config)
+        self._overlay.show_toast(msg, 4500)
 
     def _on_running_changed(self, running: bool) -> None:
         self._overlay.set_running(running)
@@ -123,14 +136,21 @@ class KumoSubApp(QObject):
         self._overlay.show_toast("已切换为双语字幕" if self._config.bilingual else "已切换为仅中文字幕")
 
     def toggle_mode(self) -> None:
-        new_mode = (
-            MODE_SEGMENT if self._config.normalized_mode() == MODE_REALTIME else MODE_REALTIME
-        )
+        cycle = {
+            MODE_SIMULTANEOUS: MODE_REALTIME,
+            MODE_REALTIME: MODE_SEGMENT,
+            MODE_SEGMENT: MODE_SIMULTANEOUS,
+        }
+        labels = {
+            MODE_SIMULTANEOUS: "同声传译 · 逐字实时 (gpt-realtime-translate)",
+            MODE_REALTIME: "流式精翻 · 字幕组级",
+            MODE_SEGMENT: "省钱精翻 · 分句模式 (gpt-transcribe)",
+        }
+        new_mode = cycle.get(self._config.normalized_mode(), MODE_SIMULTANEOUS)
         self._config.mode = new_mode
         save_config(self._config)
         self._overlay.apply_config(self._config)
-        label = "极速流式 (gpt-live-transcribe)" if new_mode == MODE_REALTIME else "分句精翻 (gpt-transcribe)"
-        self._overlay.show_toast(f"已切换模式：{label}")
+        self._overlay.show_toast(f"已切换模式：{labels[new_mode]}")
         if self._pipeline.is_running:
             self._pipeline.stop()
             self._pipeline.update_config(self._config)
@@ -166,6 +186,10 @@ class KumoSubApp(QObject):
                     or new_cfg.base_url != self._config.base_url
                     or new_cfg.proxy != self._config.proxy
                     or new_cfg.mode != self._config.mode
+                    or new_cfg.asr_model_realtime != self._config.asr_model_realtime
+                    or new_cfg.simultaneous_model != self._config.simultaneous_model
+                    or new_cfg.simultaneous_input_asr != self._config.simultaneous_input_asr
+                    or new_cfg.noise_reduction != self._config.noise_reduction
                     or new_cfg.audio_device_name != self._config.audio_device_name
                     or new_cfg.source_language != self._config.source_language
                     or new_cfg.drama_context != self._config.drama_context

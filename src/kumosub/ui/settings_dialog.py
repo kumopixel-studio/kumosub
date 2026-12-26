@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from kumosub.audio.capture import AudioDeviceInfo, list_audio_devices
-from kumosub.config import MODE_REALTIME, MODE_SEGMENT, AppConfig
+from kumosub.config import MODE_REALTIME, MODE_SEGMENT, MODE_SIMULTANEOUS, AppConfig
 from kumosub.engines.translator import test_connection
 
 _DARK_QSS = """
@@ -159,18 +159,28 @@ class SettingsDialog(QDialog):
         form.addRow("网络代理：", self._proxy_edit)
 
         self._mode_combo = QComboBox(page)
-        self._mode_combo.addItem("极速流式 · 低延迟 (gpt-live-transcribe)", MODE_REALTIME)
-        self._mode_combo.addItem("省钱精翻 · 分句模式 (gpt-transcribe)", MODE_SEGMENT)
+        self._mode_combo.addItem("同声传译 · 逐字实时 (gpt-realtime-translate，延迟最低)", MODE_SIMULTANEOUS)
+        self._mode_combo.addItem("流式精翻 · 字幕组级 (实时转写 + 上下文精译)", MODE_REALTIME)
+        self._mode_combo.addItem("省钱精翻 · 分句模式 (gpt-transcribe + 上下文精译)", MODE_SEGMENT)
         form.addRow("识别模式：", self._mode_combo)
+
+        self._realtime_asr_combo = QComboBox(page)
+        self._realtime_asr_combo.setEditable(True)
+        self._realtime_asr_combo.addItems(["gpt-live-transcribe", "gpt-realtime-whisper"])
+        self._realtime_asr_combo.setToolTip(
+            "gpt-live-transcribe 支持剧集提示词与角色关键词；\n"
+            "gpt-realtime-whisper 支持 delay=\"minimal\" 极低延迟出字（不支持 prompt）。"
+        )
+        form.addRow("流式转写模型：", self._realtime_asr_combo)
 
         self._translate_model_combo = QComboBox(page)
         self._translate_model_combo.setEditable(True)
-        self._translate_model_combo.addItems(["gpt-5.4-mini", "gpt-5.4-nano", "gpt-4.1-mini", "gpt-4o-mini"])
+        self._translate_model_combo.addItems(["gpt-5.4-mini", "gpt-5.4", "gpt-5.4-nano", "gpt-4.1-mini"])
         form.addRow("精译模型：", self._translate_model_combo)
 
         self._draft_model_combo = QComboBox(page)
         self._draft_model_combo.setEditable(True)
-        self._draft_model_combo.addItems(["gpt-5.4-nano", "gpt-5.4-mini", "gpt-4.1-mini", "gpt-4o-mini"])
+        self._draft_model_combo.addItems(["gpt-5.4-mini", "gpt-5.4-nano", "gpt-4.1-mini"])
         form.addRow("草稿预译模型：", self._draft_model_combo)
 
         test_row = QHBoxLayout()
@@ -231,6 +241,9 @@ class SettingsDialog(QDialog):
         checks_row.addWidget(self._history_chk)
         checks_row.addWidget(self._src_top_chk)
         form.addRow("显示选项：", checks_row)
+
+        self._noise_reduction_chk = QCheckBox("开启云端降噪（背景音嘈杂时建议勾选）", page)
+        form.addRow("音频增强：", self._noise_reduction_chk)
 
         font_row = QHBoxLayout()
         self._zh_size_spin = QSpinBox(page)
@@ -338,8 +351,9 @@ class SettingsDialog(QDialog):
         self._base_url_edit.setText(c.base_url)
         self._proxy_edit.setText(c.proxy)
 
-        mode_idx = 0 if c.normalized_mode() == MODE_REALTIME else 1
-        self._mode_combo.setCurrentIndex(mode_idx)
+        mode_map = {MODE_SIMULTANEOUS: 0, MODE_REALTIME: 1, MODE_SEGMENT: 2}
+        self._mode_combo.setCurrentIndex(mode_map.get(c.normalized_mode(), 0))
+        self._realtime_asr_combo.setCurrentText(c.asr_model_realtime)
         self._translate_model_combo.setCurrentText(c.translate_model)
         self._draft_model_combo.setCurrentText(c.draft_translate_model)
 
@@ -355,6 +369,7 @@ class SettingsDialog(QDialog):
         self._bilingual_chk.setChecked(c.bilingual)
         self._history_chk.setChecked(c.show_history_line)
         self._src_top_chk.setChecked(c.source_on_top)
+        self._noise_reduction_chk.setChecked(c.noise_reduction)
         self._zh_size_spin.setValue(c.zh_font_size)
         self._src_size_spin.setValue(c.source_font_size)
         self._opacity_slider.setValue(c.bg_opacity)
@@ -378,8 +393,9 @@ class SettingsDialog(QDialog):
         c.base_url = self._base_url_edit.text().strip() or "https://api.openai.com/v1"
         c.proxy = self._proxy_edit.text().strip()
         c.mode = str(self._mode_combo.currentData())
+        c.asr_model_realtime = self._realtime_asr_combo.currentText().strip() or "gpt-live-transcribe"
         c.translate_model = self._translate_model_combo.currentText().strip() or "gpt-5.4-mini"
-        c.draft_translate_model = self._draft_model_combo.currentText().strip() or "gpt-5.4-nano"
+        c.draft_translate_model = self._draft_model_combo.currentText().strip() or "gpt-5.4-mini"
 
         dev = self._device_combo.currentData()
         if isinstance(dev, AudioDeviceInfo):
@@ -394,6 +410,7 @@ class SettingsDialog(QDialog):
         c.bilingual = self._bilingual_chk.isChecked()
         c.show_history_line = self._history_chk.isChecked()
         c.source_on_top = self._src_top_chk.isChecked()
+        c.noise_reduction = self._noise_reduction_chk.isChecked()
         c.zh_font_size = self._zh_size_spin.value()
         c.source_font_size = self._src_size_spin.value()
         c.bg_opacity = self._opacity_slider.value()

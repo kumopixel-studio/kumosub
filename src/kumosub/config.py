@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -13,13 +14,24 @@ DEFAULT_CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "KumoSub"
 DEFAULT_CONFIG_PATH = DEFAULT_CONFIG_DIR / "config.json"
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
+MODE_SIMULTANEOUS = "simultaneous"
 MODE_REALTIME = "realtime"
 MODE_SEGMENT = "segment"
+VALID_MODES = (MODE_SIMULTANEOUS, MODE_REALTIME, MODE_SEGMENT)
+CURRENT_CONFIG_VERSION = 2
+
+_KEYWORD_PREFIX_RE = re.compile(
+    r"^(?:角色|人物|关键词|专有名词|词表|术语|Characters?|Keywords?|Terms?)\s*[:：]\s*(.+)$",
+    re.IGNORECASE,
+)
+_KEYWORD_SPLIT_RE = re.compile(r"[、,，;/；|（）()【】\[\]\s]+")
 
 
 @dataclass
 class AppConfig:
     """User-configurable settings for KumoSub."""
+
+    config_version: int = CURRENT_CONFIG_VERSION
 
     # OpenAI connection
     api_key: str = ""
@@ -27,23 +39,26 @@ class AppConfig:
     proxy: str = ""
 
     # ASR & Translation
-    mode: str = MODE_REALTIME  # "realtime" | "segment"
+    mode: str = MODE_SIMULTANEOUS  # "simultaneous" | "realtime" | "segment"
+    simultaneous_model: str = "gpt-realtime-translate"
+    simultaneous_input_asr: str = "gpt-realtime-whisper"
     asr_model_realtime: str = "gpt-live-transcribe"
     asr_model_segment: str = "gpt-transcribe"
     translate_model: str = "gpt-5.4-mini"
-    draft_translate_model: str = "gpt-5.4-nano"
+    draft_translate_model: str = "gpt-5.4-mini"
     source_language: str = "ja"  # ISO-639-1 or "auto"
     target_language: str = "简体中文"
     drama_context: str = ""
+    noise_reduction: bool = False
 
     # Audio capture
     audio_device_index: int | None = None
     audio_device_name: str = ""
 
     # Local VAD / turn segmentation
-    vad_threshold: float = 0.45
-    silence_duration_ms: int = 500
-    max_turn_seconds: float = 6.5
+    vad_threshold: float = 0.30
+    silence_duration_ms: int = 320
+    max_turn_seconds: float = 4.0
     pre_roll_ms: int = 320
 
     # Subtitle display & overlay appearance
@@ -76,11 +91,73 @@ class AppConfig:
 
     def normalized_mode(self) -> str:
         """Return valid ASR mode string."""
-        return MODE_SEGMENT if self.mode == MODE_SEGMENT else MODE_REALTIME
+        if self.mode in VALID_MODES:
+            return self.mode
+        return MODE_SIMULTANEOUS
+
+
+def extract_keywords(drama_context: str, limit: int = 30) -> list[str]:
+    """Extract concise proper nouns / character names from drama context notes."""
+    text = (drama_context or "").strip()
+    if not text:
+        return []
+
+    candidates: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        match = _KEYWORD_PREFIX_RE.match(line)
+        if match:
+            payload = match.group(1)
+            candidates.extend(_KEYWORD_SPLIT_RE.split(payload))
+        else:
+            title_match = re.match(r"^(?:剧名|片名|作品|Show|Title)\s*[:：]\s*(.+)$", line, re.IGNORECASE)
+            if title_match:
+                candidates.append(title_match.group(1).strip())
+
+    seen: set[str] = set()
+    keywords: list[str] = []
+    for item in candidates:
+        cleaned = item.strip(" \t\r\n。！？!?·\"'「」『』")
+        if len(cleaned) < 2 or len(cleaned) > 20:
+            continue
+        key = cleaned.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        keywords.append(cleaned)
+        if len(keywords) >= limit:
+            break
+    return keywords
+
+
+def _migrate_v1_to_v2(data: dict[str, Any]) -> dict[str, Any]:
+    """Upgrade untouched v1 slow defaults while preserving custom settings."""
+    try:
+        version = int(data.get("config_version", 1))
+    except (TypeError, ValueError):
+        version = 1
+    if version >= CURRENT_CONFIG_VERSION:
+        return data
+
+    migrated = dict(data)
+    if migrated.get("mode") == MODE_REALTIME:
+        migrated["mode"] = MODE_SIMULTANEOUS
+    if migrated.get("vad_threshold") == 0.45:
+        migrated["vad_threshold"] = 0.30
+    if migrated.get("silence_duration_ms") == 500:
+        migrated["silence_duration_ms"] = 320
+    if migrated.get("max_turn_seconds") == 6.5:
+        migrated["max_turn_seconds"] = 4.0
+    if migrated.get("draft_translate_model") == "gpt-5.4-nano":
+        migrated["draft_translate_model"] = "gpt-5.4-mini"
+    migrated["config_version"] = CURRENT_CONFIG_VERSION
+    return migrated
 
 
 def load_config(path: Path | None = None) -> AppConfig:
-    """Load config from disk, ignoring unknown keys and filling defaults."""
+    """Load config from disk, migrate older defaults, and ignore unknown keys."""
     target = path or DEFAULT_CONFIG_PATH
     if not target.exists():
         return AppConfig()
@@ -90,6 +167,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         return AppConfig()
     if not isinstance(raw, dict):
         return AppConfig()
+    raw = _migrate_v1_to_v2(raw)
     valid_keys = {f.name for f in fields(AppConfig)}
     filtered = {k: v for k, v in raw.items() if k in valid_keys}
     try:

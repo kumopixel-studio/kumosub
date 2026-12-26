@@ -1,4 +1,4 @@
-"""Context-aware low-latency streaming translator powered by OpenAI Chat API."""
+"""Context-aware fansub-grade streaming translator powered by OpenAI Chat API."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ def build_translation_messages(
     drama_context: str = "",
     is_draft: bool = False,
 ) -> list[dict[str, str]]:
-    """Build compact prompt optimized for natural TV/drama subtitle translation."""
+    """Build concise J-drama fansub-grade subtitle translation prompt."""
     lang_hint = {
         "ja": "日语",
         "en": "英语",
@@ -65,36 +65,39 @@ def build_translation_messages(
     }.get(source_language.strip().lower(), source_language)
 
     draft_note = (
-        "当前为尚未说完的实时半句，请先给出最通顺自然的预译，不要补全猜测。"
+        "当前为尚未说完的实时半句：先翻出已说出的自然意思，不要硬编句尾未说完的部分。"
         if is_draft
-        else "请结合上下文补全省略的主语、理顺称谓与语气，输出最终精译字幕。"
+        else "结合上下文补全主语与宾语、理顺称谓与语气，输出最终定稿字幕。"
     )
 
     system_lines = [
-        f"你是一名专业影视字幕译者，负责把实时识别的{lang_hint}对白翻译为自然、口语化、简洁的{target_language}字幕。",
-        "规则：",
-        "1. 只输出译文本身，不要加引号、序号、解释或前后缀。",
-        "2. 贴合人物关系与情绪语气（敬语/口语/吐槽/情绪词自然落地），符合观看习惯。",
-        "3. 尽量简洁流畅，避免生硬直译；如果原文只是无意义的语气噪点或乱码，输出空字符串。",
-        f"4. {draft_note}",
+        f"你是资深日剧/影视字幕组译者，将实时语音识别的{lang_hint}对白译成地道、传神、精炼的{target_language}字幕。",
+        "严格遵守：",
+        "1. 【只输出译文】不要加引号、序号、解释、括号注释或任何多余字符。",
+        "2. 【自动纠错】原文来自实时 ASR，可能存在同音误字、助词粘连或断句偏差；请结合前后对白推断真实含义并纠正，切忌照字硬翻错词。",
+        "3. 【字幕组口语感】补全日语省略的主语和宾语；准确传达人物关系、敬语/平语、情绪反讽（如 〜じゃないですか / 〜ってば / やっぱり / さすが / まさか / しょうがない / ちょっと 等要翻成地道中文口语，而非翻译腔）。",
+        "4. 【精炼节奏】每句尽量紧凑自然（通常 15~24 字内），去掉句尾多余的句号「。」，保留必要的「？」「！」；若只是纯噪音/无意义喘息乱码，输出空字符串。",
+        f"5. {draft_note}",
     ]
     if drama_context.strip():
         system_lines.append("")
-        system_lines.append("【剧集背景与专有名词参考】")
+        system_lines.append("【剧集背景、角色关系与专有名词】")
         system_lines.append(drama_context.strip())
 
     messages: list[dict[str, str]] = [
         {"role": "system", "content": "\n".join(system_lines)}
     ]
 
-    recent = context_pairs[-6:]
+    recent = context_pairs[-10:]
     if recent:
-        ctx_lines = ["【前几句对白参考（仅供语境衔接，不要重复翻译）】"]
+        ctx_lines = ["【近期上下文对白（仅供语境与主语衔接，不要重复翻译）】"]
         for src, zh in recent:
-            ctx_lines.append(f"- 原文：{src}")
-            ctx_lines.append(f"  译文：{zh}")
+            if zh:
+                ctx_lines.append(f"- {src} → {zh}")
+            else:
+                ctx_lines.append(f"- {src}")
         ctx_lines.append("")
-        ctx_lines.append(f"【需要翻译的当前台词】\n{source_text}")
+        ctx_lines.append(f"【翻译当前台词】\n{source_text}")
         user_content = "\n".join(ctx_lines)
     else:
         user_content = source_text
@@ -183,7 +186,7 @@ class ContextTranslator:
             return ""
 
         model = (
-            (self._config.draft_translate_model or "gpt-5.4-nano").strip()
+            (self._config.draft_translate_model or "gpt-5.4-mini").strip()
             if is_draft
             else (self._config.translate_model or "gpt-5.4-mini").strip()
         )
@@ -254,7 +257,7 @@ async def test_connection(config: AppConfig) -> tuple[bool, str]:
         http_client=http_client,
     )
     try:
-        model = (config.draft_translate_model or config.translate_model or "gpt-5.4-nano").strip()
+        model = (config.draft_translate_model or config.translate_model or "gpt-5.4-mini").strip()
         params = build_translation_params(
             model,
             [

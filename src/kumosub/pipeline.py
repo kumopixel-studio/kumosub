@@ -1,4 +1,4 @@
-"""Async pipeline orchestrator bridging AudioCapture, VAD, ASR, and Translator."""
+"""Async pipeline orchestrator supporting Simultaneous, Realtime, and Segment modes."""
 
 from __future__ import annotations
 
@@ -20,18 +20,23 @@ from kumosub.audio.vad import (
     SpeechStarted,
     create_vad_detector,
 )
-from kumosub.config import MODE_REALTIME, AppConfig
+from kumosub.config import MODE_REALTIME, MODE_SIMULTANEOUS, AppConfig
 from kumosub.engines.realtime_asr import RealtimeTranscriber
 from kumosub.engines.segment_asr import SegmentTranscriber
+from kumosub.engines.simultaneous_asr import SimultaneousTranslator
 from kumosub.engines.translator import ContextTranslator
-from kumosub.models import SubtitleStore
+from kumosub.models import ContinuousStreamSegmenter, SubtitleStore
 
 logger = logging.getLogger(__name__)
 
 _PUNCT_ONLY_RE = re.compile(r"^[\s\u3000。、，．.,!?！？…・「」『』（）()—\-~～♪♫]+$")
 _CLAUSE_PUNCT = set("、。？！，,.?!…")
-DRAFT_MIN_INTERVAL_SEC = 0.6
-DRAFT_MIN_NEW_CHARS = 12
+DRAFT_MIN_INTERVAL_SEC = 0.28
+DRAFT_MIN_NEW_CHARS = 4
+DRAFT_IDLE_DELAY_SEC = 0.22
+TRAILING_SILENCE_STREAM_SEC = 1.2
+SIMULTANEOUS_SILENCE_INTERVAL_SEC = 0.20
+DIALOGUE_CONTEXT_LIMIT = 10
 
 
 def is_noise_transcript(text: str) -> bool:
@@ -43,13 +48,14 @@ def is_noise_transcript(text: str) -> bool:
 
 
 class SubtitlePipeline(QObject):
-    """Runs capture -> VAD -> ASR -> streaming translation in a background loop."""
+    """Runs capture -> VAD/stream -> ASR/Simultaneous -> translation in a background loop."""
 
     display_updated = Signal(object, object)  # (previous_entry, current_entry)
     status_changed = Signal(str)
     level_updated = Signal(float)
     error_occurred = Signal(str)
     running_changed = Signal(bool)
+    mode_auto_fallback = Signal(str, str)  # (new_mode, user_message)
 
     def __init__(self, config: AppConfig, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -163,8 +169,19 @@ class SubtitlePipeline(QObject):
             device_name=cfg.audio_device_name,
         )
         translator = ContextTranslator(cfg)
+        segmenter = ContinuousStreamSegmenter(self._store)
+
+        simultaneous_asr: SimultaneousTranslator | None = None
         realtime_asr: RealtimeTranscriber | None = None
         segment_asr: SegmentTranscriber | None = None
+        idle_draft_tasks: dict[str, asyncio.Task[None]] = {}
+        fallback_reason: list[str] = []
+        fallback_event = asyncio.Event()
+
+        def _cancel_idle_timer(item_id: str) -> None:
+            task = idle_draft_tasks.pop(item_id, None)
+            if task is not None and not task.done():
+                task.cancel()
 
         async def on_draft_partial(item_id: str, text: str) -> None:
             if text:
@@ -185,6 +202,44 @@ class SubtitlePipeline(QObject):
             self._store.set_translation(item_id, text, final=True)
             self._emit_display()
 
+        def _fire_draft(item_id: str, src: str, now: float) -> None:
+            self._draft_state[item_id] = (len(src), now)
+            ctx = self._store.recent_dialogue_context(
+                limit=DIALOGUE_CONTEXT_LIMIT, exclude_item_id=item_id
+            )
+            translator.schedule_translation(
+                item_id,
+                src,
+                ctx,
+                is_draft=True,
+                on_partial=on_draft_partial,
+                on_done=on_draft_done,
+            )
+
+        def _schedule_idle_draft(item_id: str) -> None:
+            _cancel_idle_timer(item_id)
+
+            async def _wait_and_translate() -> None:
+                try:
+                    await asyncio.sleep(DRAFT_IDLE_DELAY_SEC)
+                    entry = self._store.get(item_id)
+                    if entry is None or entry.source_final:
+                        return
+                    src = entry.source_text.strip()
+                    if is_noise_transcript(src):
+                        return
+                    last_len, last_ts = self._draft_state.get(item_id, (0, 0.0))
+                    now = time.monotonic()
+                    if len(src) > last_len and (now - last_ts >= 0.15):
+                        _fire_draft(item_id, src, now)
+                except asyncio.CancelledError:
+                    pass
+                finally:
+                    if idle_draft_tasks.get(item_id) is asyncio.current_task():
+                        idle_draft_tasks.pop(item_id, None)
+
+            idle_draft_tasks[item_id] = asyncio.create_task(_wait_and_translate())
+
         async def on_realtime_delta(item_id: str, delta: str) -> None:
             now = time.monotonic()
             entry = self._store.upsert_delta(item_id, delta, now)
@@ -194,23 +249,18 @@ class SubtitlePipeline(QObject):
                 return
             last_len, last_ts = self._draft_state.get(item_id, (0, 0.0))
             new_chars = len(src) - last_len
-            hit_clause = any(ch in _CLAUSE_PUNCT for ch in delta) and new_chars >= 4
+            hit_clause = any(ch in _CLAUSE_PUNCT for ch in delta) and new_chars >= 2
             if (hit_clause or new_chars >= DRAFT_MIN_NEW_CHARS) and (
                 now - last_ts >= DRAFT_MIN_INTERVAL_SEC
             ):
-                self._draft_state[item_id] = (len(src), now)
-                ctx = self._store.recent_context(limit=6)
-                translator.schedule_translation(
-                    item_id,
-                    src,
-                    ctx,
-                    is_draft=True,
-                    on_partial=on_draft_partial,
-                    on_done=on_draft_done,
-                )
+                _cancel_idle_timer(item_id)
+                _fire_draft(item_id, src, now)
+            elif new_chars > 0:
+                _schedule_idle_draft(item_id)
 
         async def on_realtime_completed(item_id: str, transcript: str) -> None:
             now = time.monotonic()
+            _cancel_idle_timer(item_id)
             self._draft_state.pop(item_id, None)
             cleaned = transcript.strip()
             if is_noise_transcript(cleaned):
@@ -218,7 +268,9 @@ class SubtitlePipeline(QObject):
                 return
             self._store.set_source_final(item_id, cleaned, now)
             self._emit_display()
-            ctx = self._store.recent_context(limit=6)
+            ctx = self._store.recent_dialogue_context(
+                limit=DIALOGUE_CONTEXT_LIMIT, exclude_item_id=item_id
+            )
             translator.schedule_translation(
                 item_id,
                 cleaned,
@@ -238,7 +290,9 @@ class SubtitlePipeline(QObject):
                 item_id, cleaned, ended_at, started_at=started_at
             )
             self._emit_display()
-            ctx = self._store.recent_context(limit=6)
+            ctx = self._store.recent_dialogue_context(
+                limit=DIALOGUE_CONTEXT_LIMIT, exclude_item_id=item_id
+            )
             translator.schedule_translation(
                 item_id,
                 cleaned,
@@ -247,6 +301,19 @@ class SubtitlePipeline(QObject):
                 on_partial=on_final_partial,
                 on_done=on_final_done,
             )
+
+        async def on_sim_input_delta(delta: str) -> None:
+            prev_entry, curr_entry = segmenter.on_input_delta(delta, time.monotonic())
+            self.display_updated.emit(prev_entry, curr_entry)
+
+        async def on_sim_output_delta(delta: str) -> None:
+            prev_entry, curr_entry = segmenter.on_output_delta(delta, time.monotonic())
+            self.display_updated.emit(prev_entry, curr_entry)
+
+        async def on_sim_unsupported(reason: str) -> None:
+            if not fallback_reason:
+                fallback_reason.append(reason)
+                fallback_event.set()
 
         try:
             dev = capture.start()
@@ -257,15 +324,29 @@ class SubtitlePipeline(QObject):
             await translator.close()
             return
 
-        if mode == MODE_REALTIME:
-            realtime_asr = RealtimeTranscriber(
+        async def _start_realtime_engine() -> RealtimeTranscriber:
+            engine = RealtimeTranscriber(
                 cfg,
                 on_delta=on_realtime_delta,
                 on_completed=on_realtime_completed,
                 on_status=lambda s: self.status_changed.emit(s),
                 on_error=lambda e: self.error_occurred.emit(e),
             )
-            await realtime_asr.start()
+            await engine.start()
+            return engine
+
+        if mode == MODE_SIMULTANEOUS:
+            simultaneous_asr = SimultaneousTranslator(
+                cfg,
+                on_input_delta=on_sim_input_delta,
+                on_output_delta=on_sim_output_delta,
+                on_status=lambda s: self.status_changed.emit(s),
+                on_error=lambda e: self.error_occurred.emit(e),
+                on_unsupported=on_sim_unsupported,
+            )
+            await simultaneous_asr.start()
+        elif mode == MODE_REALTIME:
+            realtime_asr = await _start_realtime_engine()
         else:
             segment_asr = SegmentTranscriber(
                 cfg,
@@ -274,9 +355,13 @@ class SubtitlePipeline(QObject):
             )
             self.status_changed.emit("运行中 · 分句精翻模式")
 
-        async def handle_events(events: list) -> None:
+        trailing_silence_until = 0.0
+
+        async def handle_events(events: list, now: float) -> None:
+            nonlocal trailing_silence_until
             for ev in events:
                 if isinstance(ev, SpeechStarted):
+                    trailing_silence_until = 0.0
                     if realtime_asr is not None:
                         await realtime_asr.append_audio(ev.pre_roll_pcm24k, flush=True)
                 elif isinstance(ev, SpeechAudio):
@@ -285,6 +370,7 @@ class SubtitlePipeline(QObject):
                 elif isinstance(ev, SpeechEnded):
                     if realtime_asr is not None:
                         await realtime_asr.commit_turn()
+                        trailing_silence_until = now + TRAILING_SILENCE_STREAM_SEC
                     elif segment_asr is not None:
                         segment_asr.submit_segment(
                             ev.full_pcm24k,
@@ -295,8 +381,25 @@ class SubtitlePipeline(QObject):
 
         try:
             last_audio_ts = time.monotonic()
+            last_sim_silence_ts = last_audio_ts
             last_meter_ts = 0.0
+            silence_tick_bytes = b"\x00" * (768 * 2)  # 32ms @ 24kHz PCM16
+
             while not stop_event.is_set():
+                # Safe out-of-band switch when gpt-realtime-translate is unsupported.
+                if fallback_event.is_set():
+                    fallback_event.clear()
+                    old_sim = simultaneous_asr
+                    simultaneous_asr = None
+                    if old_sim is not None:
+                        await old_sim.stop()
+                    mode = MODE_REALTIME
+                    msg = "当前 Key 暂不支持同声传译模型，已自动切换为「流式精翻」模式"
+                    logger.warning("%s (reason=%s)", msg, fallback_reason[0] if fallback_reason else "")
+                    self.mode_auto_fallback.emit(MODE_REALTIME, msg)
+                    self.error_occurred.emit(msg)
+                    realtime_asr = await _start_realtime_engine()
+
                 got_any = False
                 while True:
                     chunk = capture.read_nowait()
@@ -309,31 +412,58 @@ class SubtitlePipeline(QObject):
                     if now - last_meter_ts >= 0.08:
                         self.level_updated.emit(min(1.0, rms * 3.0))
                         last_meter_ts = now
+
+                    if mode == MODE_SIMULTANEOUS and simultaneous_asr is not None:
+                        await simultaneous_asr.append_audio(pcm24k.tobytes())
+                        last_sim_silence_ts = now
+                        continue
+
                     events = gate.push_audio(pcm16k, pcm24k, now)
                     if events:
-                        await handle_events(events)
+                        await handle_events(events, now)
+                    elif (
+                        mode == MODE_REALTIME
+                        and realtime_asr is not None
+                        and not gate.is_speaking
+                        and now < trailing_silence_until
+                    ):
+                        await realtime_asr.append_audio(pcm24k.tobytes())
 
                 now = time.monotonic()
                 if not got_any:
-                    # CRITICAL: Windows WASAPI loopback sends NO callbacks during silence.
-                    # Feed a 32ms silence heartbeat so active utterances still commit!
-                    if now - last_audio_ts >= FRAME_DURATION_SEC:
+                    if mode == MODE_SIMULTANEOUS and simultaneous_asr is not None:
+                        if now - last_sim_silence_ts >= SIMULTANEOUS_SILENCE_INTERVAL_SEC:
+                            last_sim_silence_ts = now
+                            await simultaneous_asr.append_silence_if_idle()
+                    elif now - last_audio_ts >= FRAME_DURATION_SEC:
+                        # CRITICAL: Windows WASAPI loopback stops callbacks during silence.
                         last_audio_ts = now
                         events = gate.tick_silence(now)
                         if events:
-                            await handle_events(events)
+                            await handle_events(events, now)
+                        elif (
+                            mode == MODE_REALTIME
+                            and realtime_asr is not None
+                            and not gate.is_speaking
+                            and now < trailing_silence_until
+                        ):
+                            await realtime_asr.append_audio(silence_tick_bytes)
+
                     if now - last_meter_ts >= 0.12:
                         self.level_updated.emit(0.0)
                         last_meter_ts = now
 
                 await asyncio.sleep(0.012)
 
-            # Flush any trailing speech cleanly before shutdown.
             trailing = gate.flush(time.monotonic())
             if trailing:
-                await handle_events(trailing)
+                await handle_events(trailing, time.monotonic())
         finally:
+            for task in list(idle_draft_tasks.values()):
+                task.cancel()
             capture.stop()
+            if simultaneous_asr is not None:
+                await simultaneous_asr.stop()
             if realtime_asr is not None:
                 await realtime_asr.stop()
             if segment_asr is not None:

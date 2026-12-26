@@ -1,4 +1,4 @@
-"""OpenAI GA Realtime API live transcription client (`gpt-live-transcribe`)."""
+"""OpenAI GA Realtime API live transcription client (`gpt-live-transcribe` / `gpt-realtime-whisper`)."""
 
 from __future__ import annotations
 
@@ -12,18 +12,29 @@ from urllib.parse import urlparse, urlunparse
 import websockets
 from websockets.exceptions import ConnectionClosed
 
-from kumosub.config import AppConfig
+from kumosub.config import AppConfig, extract_keywords
 
 logger = logging.getLogger(__name__)
 
-# 24kHz mono PCM16 = 48,000 bytes/sec => 100 ms = 4,800 bytes.
+# 24kHz mono PCM16 = 48,000 bytes/sec => 100 ms = 4,800 bytes, 60 ms = 2,880 bytes.
 MIN_COMMIT_BYTES = 4800
-APPEND_BATCH_BYTES = 4800  # ~100ms chunks keep latency crisp and overhead low.
+APPEND_BATCH_BYTES = 2880  # ~60ms chunks keep live caption cadence snappy.
 
 DeltaCallback = Callable[[str, str], Awaitable[None]]
 CompletedCallback = Callable[[str, str], Awaitable[None]]
 StatusCallback = Callable[[str], None]
 ErrorCallback = Callable[[str], None]
+
+
+def uses_languages_array(model: str) -> bool:
+    """Return True for models that require `languages: [...]` instead of `language`."""
+    name = (model or "").strip().lower()
+    return name in ("gpt-live-transcribe", "gpt-transcribe")
+
+
+def is_realtime_whisper(model: str) -> bool:
+    """Return True for `gpt-realtime-whisper` which supports `delay` but not `prompt`."""
+    return (model or "").strip().lower() == "gpt-realtime-whisper"
 
 
 def build_realtime_ws_url(base_url: str) -> str:
@@ -47,35 +58,53 @@ def build_realtime_ws_url(base_url: str) -> str:
 def build_session_update_payload(config: AppConfig) -> dict:
     """Build GA Realtime transcription `session.update` payload.
 
-    CRITICAL: For `gpt-live-transcribe`, `turn_detection` must be `None` (JSON null),
-    and the legacy `OpenAI-Beta: realtime=v1` header must NOT be sent.
+    CRITICAL schema rules (OpenAI SDK v3.76):
+    - NEVER send the legacy `OpenAI-Beta: realtime=v1` header.
+    - `gpt-live-transcribe` / `gpt-transcribe` require `languages: [...]` (NOT `language`),
+      and support `prompt` and `keywords`.
+    - `gpt-realtime-whisper` uses `language` + `delay: "minimal"` (does NOT support `prompt`).
+    - For both live models, `turn_detection` must be `None` (JSON null).
     """
-    transcription: dict[str, str] = {
-        "model": config.asr_model_realtime.strip() or "gpt-live-transcribe",
-    }
+    model = config.asr_model_realtime.strip() or "gpt-live-transcribe"
+    transcription: dict = {"model": model}
     lang = config.source_language.strip()
-    if lang and lang.lower() != "auto":
-        transcription["language"] = lang
+    has_lang = bool(lang and lang.lower() != "auto")
 
-    prompt_parts: list[str] = []
-    if config.drama_context.strip():
-        prompt_parts.append(config.drama_context.strip())
-    if prompt_parts:
-        transcription["prompt"] = "\n".join(prompt_parts)
+    if uses_languages_array(model):
+        if has_lang:
+            transcription["languages"] = [lang]
+        if config.drama_context.strip():
+            transcription["prompt"] = config.drama_context.strip()
+        keywords = extract_keywords(config.drama_context)
+        if keywords:
+            transcription["keywords"] = keywords
+    elif is_realtime_whisper(model):
+        if has_lang:
+            transcription["language"] = lang
+        transcription["delay"] = "minimal"
+    else:
+        if has_lang:
+            transcription["language"] = lang
+        if config.drama_context.strip():
+            transcription["prompt"] = config.drama_context.strip()
+
+    audio_input: dict = {
+        "format": {
+            "type": "audio/pcm",
+            "rate": 24000,
+        },
+        "transcription": transcription,
+        "turn_detection": None,
+    }
+    if config.noise_reduction:
+        audio_input["noise_reduction"] = {"type": "far_field", "strength": 0.6}
 
     return {
         "type": "session.update",
         "session": {
             "type": "transcription",
             "audio": {
-                "input": {
-                    "format": {
-                        "type": "audio/pcm",
-                        "rate": 24000,
-                    },
-                    "transcription": transcription,
-                    "turn_detection": None,
-                }
+                "input": audio_input,
             },
         },
     }
@@ -205,7 +234,7 @@ class RealtimeTranscriber:
 
         while self._running:
             try:
-                self._on_status("正在连接 OpenAI 实时流...")
+                self._on_status("正在连接 OpenAI 流式转写...")
                 logger.info("Connecting to %s", ws_url)
                 async with websockets.connect(
                     ws_url,
@@ -221,7 +250,6 @@ class RealtimeTranscriber:
                     session_configured = False
                     backoff = 1.0
 
-                    # Some servers emit session.created immediately; listen & configure.
                     async for raw in ws:
                         if not self._running:
                             break
@@ -237,8 +265,9 @@ class RealtimeTranscriber:
                             await self._send_json(payload)
                         elif etype == "session.updated":
                             self._connected_event.set()
-                            self._on_status("已连接 · 极速流式监听中")
-                            logger.info("Realtime transcription session ready.")
+                            model_name = self._config.asr_model_realtime.strip() or "gpt-live-transcribe"
+                            self._on_status(f"已连接 · 流式精翻 ({model_name})")
+                            logger.info("Realtime transcription session ready (%s).", model_name)
                         elif etype == "conversation.item.input_audio_transcription.delta":
                             item_id = str(event.get("item_id", ""))
                             delta = str(event.get("delta", ""))
