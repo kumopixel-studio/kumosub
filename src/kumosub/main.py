@@ -22,6 +22,7 @@ from kumosub.pipeline import SubtitlePipeline
 from kumosub.ui.overlay import OverlayWindow
 from kumosub.ui.settings_dialog import SettingsDialog
 from kumosub.ui.tray import TrayController, create_app_icon
+from kumosub.ui.video_srt_dialog import VideoSrtDialog
 from kumosub.ui.win32_utils import GlobalHotkeyFilter, HotkeyEmitter
 
 logging.basicConfig(
@@ -64,6 +65,7 @@ class KumoSubApp(QObject):
         self._overlay.toggle_mode_requested.connect(self.toggle_mode)
         self._overlay.settings_requested.connect(self.open_settings)
         self._overlay.toggle_lock_requested.connect(self.toggle_lock)
+        self._overlay.video_srt_requested.connect(self.open_video_srt_dialog)
         self._overlay.export_srt_requested.connect(self.export_srt)
         self._overlay.quit_requested.connect(self.quit)
         self._overlay.geometry_changed.connect(self._on_geometry_changed)
@@ -73,6 +75,7 @@ class KumoSubApp(QObject):
         self._tray.toggle_run_requested.connect(self.toggle_running)
         self._tray.toggle_lock_requested.connect(self.toggle_lock)
         self._tray.toggle_bilingual_requested.connect(self.toggle_bilingual)
+        self._tray.video_srt_requested.connect(self.open_video_srt_dialog)
         self._tray.export_srt_requested.connect(self.export_srt)
         self._tray.settings_requested.connect(self.open_settings)
         self._tray.quit_requested.connect(self.quit)
@@ -185,7 +188,8 @@ class KumoSubApp(QObject):
                 new_cfg = dialog.result_config()
                 was_running = self._pipeline.is_running
                 restart_needed = was_running and (
-                    new_cfg.api_key != self._config.api_key
+                    new_cfg.provider != self._config.provider
+                    or new_cfg.api_key != self._config.api_key
                     or new_cfg.base_url != self._config.base_url
                     or new_cfg.proxy != self._config.proxy
                     or new_cfg.mode != self._config.mode
@@ -211,6 +215,12 @@ class KumoSubApp(QObject):
                 self._overlay.show_toast("设置已保存")
         finally:
             self._active_settings_dialog = None
+
+    def open_video_srt_dialog(self) -> None:
+        if self._overlay.is_click_through():
+            self.toggle_lock()
+        dialog = VideoSrtDialog(self._config, self._overlay)
+        dialog.exec()
 
     def export_srt(self) -> None:
         if self._overlay.is_click_through():

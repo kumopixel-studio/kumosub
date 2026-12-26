@@ -1,7 +1,61 @@
 /* KumoSub extension batch fansub translator (pure ES module, Node-testable). */
 
+export const PROVIDER_PRESETS = {
+  openai: {
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-5.4-mini",
+    models: ["gpt-5.4-mini", "gpt-5.4", "gpt-5.4-nano", "gpt-4.1-mini"],
+  },
+  deepseek: {
+    label: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    defaultModel: "deepseek-chat",
+    models: ["deepseek-chat", "deepseek-reasoner"],
+  },
+  bailian: {
+    label: "阿里云百炼 (Qwen)",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    defaultModel: "qwen-plus",
+    models: ["qwen-plus", "qwen-turbo", "qwen-max"],
+  },
+  gemini: {
+    label: "Google Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    defaultModel: "gemini-2.5-flash",
+    models: ["gemini-2.5-flash", "gemini-2.5-pro"],
+  },
+  ollama: {
+    label: "本地 Ollama",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    defaultModel: "qwen2.5:14b",
+    models: ["qwen2.5:14b", "qwen2.5:7b", "gemma3:12b"],
+  },
+  custom: {
+    label: "自定义 OpenAI 兼容",
+    baseUrl: "",
+    defaultModel: "",
+    models: [],
+  },
+};
+
+export const MODEL_PRICING_PER_1M = {
+  "gpt-5.4": { input: 2.5, output: 15.0 },
+  "gpt-5.4-mini": { input: 0.75, output: 4.5 },
+  "gpt-5.4-nano": { input: 0.2, output: 1.25 },
+  "gpt-4.1-mini": { input: 0.4, output: 1.6 },
+  "deepseek-chat": { input: 0.27, output: 1.1 },
+  "deepseek-reasoner": { input: 0.55, output: 2.19 },
+  "qwen-plus": { input: 0.4, output: 1.2 },
+  "qwen-turbo": { input: 0.05, output: 0.2 },
+  "qwen-max": { input: 1.6, output: 6.4 },
+  "gemini-2.5-flash": { input: 0.3, output: 2.5 },
+  "gemini-2.5-pro": { input: 1.25, output: 10.0 },
+};
+
 export const DEFAULT_SETTINGS = {
   enabled: true,
+  provider: "openai",
   apiKey: "",
   baseUrl: "https://api.openai.com/v1",
   model: "gpt-5.4-mini",
@@ -11,6 +65,7 @@ export const DEFAULT_SETTINGS = {
   bilingual: true,
   sourceOnTop: true,
   hideNativeSubtitles: true,
+  showSidePanel: false,
   zhFontSize: 26,
   srcFontSize: 15,
   bottomOffsetPct: 8,
@@ -22,6 +77,36 @@ const REASONING_PREFIXES = ["gpt-5", "o1", "o3", "o4"];
 export function isReasoningModel(model) {
   const name = String(model || "").trim().toLowerCase();
   return REASONING_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
+export function estimateUsageCostUsd(model, promptTokens = 0, completionTokens = 0) {
+  const key = String(model || "").trim().toLowerCase();
+  if (!key) return 0;
+  let pricing = MODEL_PRICING_PER_1M[key] || null;
+  if (!pricing) {
+    // Match dated snapshots like "gpt-5.4-mini-2026-01-01" longest-prefix first.
+    const prefixes = Object.keys(MODEL_PRICING_PER_1M).sort((a, b) => b.length - a.length);
+    for (const prefix of prefixes) {
+      if (key.startsWith(`${prefix}-`) || key === prefix) {
+        pricing = MODEL_PRICING_PER_1M[prefix];
+        break;
+      }
+    }
+  }
+  if (!pricing) return 0;
+  const pt = Math.max(0, Number(promptTokens) || 0);
+  const ct = Math.max(0, Number(completionTokens) || 0);
+  return (pt / 1_000_000) * pricing.input + (ct / 1_000_000) * pricing.output;
+}
+
+export function effectiveApiKey(settings) {
+  const cfg = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  const apiKey = String(cfg.apiKey || "").trim();
+  if (apiKey) return apiKey;
+  if (String(cfg.provider || "").trim().toLowerCase() === "ollama") {
+    return "ollama";
+  }
+  return "";
 }
 
 export function normalizedBaseUrl(baseUrl) {
@@ -167,17 +252,21 @@ function sleep(ms) {
 
 export async function translateBatch(settings, items, context = [], fetchImpl = fetch) {
   const cfg = { ...DEFAULT_SETTINGS, ...(settings || {}) };
-  const apiKey = String(cfg.apiKey || "").trim();
+  const apiKey = effectiveApiKey(cfg);
   if (!apiKey) {
-    throw new Error("请先在 KumoSub 插件弹窗中填写 OpenAI API Key");
+    throw new Error("请先在 KumoSub 插件弹窗中填写 API Key（Ollama 本地模式可留空）");
   }
   if (!Array.isArray(items) || items.length === 0) {
-    return {};
+    return {
+      translations: {},
+      usage: { promptTokens: 0, completionTokens: 0, costUsd: 0 },
+    };
   }
 
   const endpoint = `${normalizedBaseUrl(cfg.baseUrl)}/chat/completions`;
   const reqBody = buildBatchRequestBody(cfg, items, context);
   const expectedIds = items.map((x) => x.id);
+  let droppedResponseFormat = false;
 
   let lastErr = null;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -199,16 +288,40 @@ export async function translateBatch(settings, items, context = [], fetchImpl = 
           data.choices[0] &&
           data.choices[0].message &&
           data.choices[0].message.content;
-        return parseBatchTranslationResponse(content, expectedIds);
+        const promptTokens = Math.max(0, Number(data && data.usage && data.usage.prompt_tokens) || 0);
+        const completionTokens = Math.max(
+          0,
+          Number(data && data.usage && data.usage.completion_tokens) || 0
+        );
+        return {
+          translations: parseBatchTranslationResponse(content, expectedIds),
+          usage: {
+            promptTokens,
+            completionTokens,
+            costUsd: estimateUsageCostUsd(cfg.model, promptTokens, completionTokens),
+          },
+        };
       }
 
       const errText = await resp.text().catch(() => "");
+      if (
+        resp.status === 400 &&
+        !droppedResponseFormat &&
+        reqBody.response_format &&
+        /response_format|json_object/i.test(errText)
+      ) {
+        // Some OpenAI-compatible gateways/local models reject response_format.
+        droppedResponseFormat = true;
+        delete reqBody.response_format;
+        continue;
+      }
+
       if (resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504) {
-        lastErr = new Error(`OpenAI 暂忙 (${resp.status}): ${errText.slice(0, 180)}`);
+        lastErr = new Error(`接口暂忙 (${resp.status}): ${errText.slice(0, 180)}`);
         await sleep(500 * Math.pow(2, attempt));
         continue;
       }
-      throw new Error(`OpenAI 请求失败 (${resp.status}): ${errText.slice(0, 220)}`);
+      throw new Error(`翻译请求失败 (${resp.status}): ${errText.slice(0, 220)}`);
     } catch (err) {
       lastErr = err;
       if (attempt < 2 && /暂忙|network|fetch/i.test(String(err && err.message))) {
@@ -224,11 +337,14 @@ export async function translateBatch(settings, items, context = [], fetchImpl = 
 
 export async function testOpenAIConnection(settings, fetchImpl = fetch) {
   const cfg = { ...DEFAULT_SETTINGS, ...(settings || {}) };
-  const apiKey = String(cfg.apiKey || "").trim();
+  const apiKey = effectiveApiKey(cfg);
   if (!apiKey) {
-    return { ok: false, message: "请先填写 OpenAI API Key" };
+    return { ok: false, message: "请先填写 API Key（Ollama 本地模式可留空）" };
   }
   const model = String(cfg.model || "gpt-5.4-mini").trim();
+  if (!model) {
+    return { ok: false, message: "请先填写或选择翻译模型" };
+  }
   const body = {
     model,
     messages: [

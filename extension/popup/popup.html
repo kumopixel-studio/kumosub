@@ -27,10 +27,26 @@
         <span id="statusText">正在检测当前标签页...</span>
       </section>
 
+      <section class="usage-bar" id="usageBar">
+        <span class="usage-text" id="usageText">Token: 0 · 约 $0.000 (¥0.00) · 缓存命中 0 句</span>
+        <button type="button" class="btn-mini" id="clearCacheBtn" title="清空持久化翻译缓存">清缓存</button>
+      </section>
+
       <section class="card">
         <div class="card-title">API 与翻译模型</div>
         <label class="field">
-          <span>OpenAI API Key</span>
+          <span>服务商预设</span>
+          <select id="provider">
+            <option value="openai">OpenAI</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="bailian">阿里云百炼 (Qwen)</option>
+            <option value="gemini">Google Gemini</option>
+            <option value="ollama">本地 Ollama</option>
+            <option value="custom">自定义 OpenAI 兼容</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>API Key</span>
           <div class="row">
             <input type="password" id="apiKey" placeholder="sk-...（仅保存在本地）" />
             <button type="button" class="btn-small" id="toggleKeyBtn">显示</button>
@@ -43,12 +59,8 @@
         <div class="grid-3">
           <label class="field">
             <span>翻译模型</span>
-            <select id="model">
-              <option value="gpt-5.4-mini">gpt-5.4-mini（推荐）</option>
-              <option value="gpt-5.4">gpt-5.4（旗舰）</option>
-              <option value="gpt-5.4-nano">gpt-5.4-nano（省钱）</option>
-              <option value="gpt-4.1-mini">gpt-4.1-mini</option>
-            </select>
+            <input type="text" id="model" list="modelList" placeholder="gpt-5.4-mini" />
+            <datalist id="modelList"></datalist>
           </label>
           <label class="field">
             <span>源语言</span>
@@ -77,8 +89,8 @@
         <div class="card-title">剧集上下文（提升人名/敬语准确度）</div>
         <textarea
           id="dramaContext"
-          rows="3"
-          placeholder="剧名：重启人生&#10;角色：近藤麻美（女主）、夏希、美穗（闺蜜）&#10;风格：生活流吐槽日剧，自然口语"
+          rows="2"
+          placeholder="剧名：重启人生&#10;角色：近藤麻美（女主）、夏希、美穗（闺蜜）"
         ></textarea>
       </section>
 
@@ -88,6 +100,7 @@
           <label><input type="checkbox" id="bilingual" /> 双语对照</label>
           <label><input type="checkbox" id="hideNativeSubtitles" /> 隐藏原字幕</label>
           <label><input type="checkbox" id="sourceOnTop" /> 原文在上</label>
+          <label><input type="checkbox" id="showSidePanel" /> 侧边台词本</label>
         </div>
         <label class="range-field">
           <span>中文字号 <strong id="zhFontVal">26</strong>px</span>
@@ -117,6 +130,6 @@
         <button type="button" class="btn-primary" id="saveBtn">保存并应用</button>
       </footer>
     </div>
-    <script src="popup.js"></script>
+    <script type="module" src="popup.js"></script>
   </body>
 </html>

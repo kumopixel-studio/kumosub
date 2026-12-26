@@ -310,7 +310,7 @@ async def test_connection(config: AppConfig) -> tuple[bool, str]:
     """Quick connectivity test using the configured API key, base URL, and proxy."""
     api_key = config.effective_api_key()
     if not api_key:
-        return False, "请先填写 OpenAI API Key（或设置 OPENAI_API_KEY 环境变量）。"
+        return False, "请先填写 API Key（Ollama 本地模式可留空，或设置 OPENAI_API_KEY 环境变量）。"
 
     proxy = config.normalized_proxy()
     http2 = _supports_http2()

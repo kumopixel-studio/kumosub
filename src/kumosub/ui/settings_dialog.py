@@ -36,6 +36,7 @@ from kumosub.config import (
     AppConfig,
 )
 from kumosub.engines.translator import test_connection
+from kumosub.providers import PROVIDER_PRESETS, get_provider_preset
 
 _DARK_QSS = """
 QDialog {
@@ -114,9 +115,10 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self._config = copy.deepcopy(config)
         self._devices: list[AudioDeviceInfo] = []
+        self._populating = False
 
         self.setWindowTitle("KumoSub 设置")
-        self.resize(560, 470)
+        self.resize(620, 550)
         self.setStyleSheet(_DARK_QSS)
 
         self._test_finished.connect(self._on_test_result)
@@ -145,6 +147,12 @@ class SettingsDialog(QDialog):
         form = QFormLayout(page)
         form.setSpacing(10)
 
+        self._provider_combo = QComboBox(page)
+        for preset in PROVIDER_PRESETS.values():
+            self._provider_combo.addItem(preset.label, preset.key)
+        self._provider_combo.currentIndexChanged.connect(self._on_provider_changed)
+        form.addRow("服务商预设：", self._provider_combo)
+
         key_row = QHBoxLayout()
         self._api_key_edit = QLineEdit(page)
         self._api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
@@ -154,7 +162,7 @@ class SettingsDialog(QDialog):
         self._toggle_key_btn.clicked.connect(self._toggle_api_key_visibility)
         key_row.addWidget(self._api_key_edit, 1)
         key_row.addWidget(self._toggle_key_btn)
-        form.addRow("OpenAI API Key：", key_row)
+        form.addRow("API Key：", key_row)
 
         self._base_url_edit = QLineEdit(page)
         self._base_url_edit.setPlaceholderText("https://api.openai.com/v1")
@@ -361,45 +369,85 @@ class SettingsDialog(QDialog):
                 select_idx = i
         self._device_combo.setCurrentIndex(select_idx)
 
+    def _update_provider_hints(self, provider_key: str) -> None:
+        preset = get_provider_preset(provider_key)
+        if not preset.requires_api_key:
+            self._api_key_edit.setPlaceholderText("Ollama 本地模式可留空（仅保存在本地）")
+        elif preset.key == "openai":
+            self._api_key_edit.setPlaceholderText("sk-...（留空则自动读取 OPENAI_API_KEY 环境变量）")
+        else:
+            self._api_key_edit.setPlaceholderText("填写对应服务商 API Key（仅保存在本地）")
+
+    def _on_provider_changed(self) -> None:
+        if self._populating:
+            return
+        key = str(self._provider_combo.currentData() or "openai")
+        preset = get_provider_preset(key)
+        self._update_provider_hints(key)
+        if key != "custom":
+            self._base_url_edit.setText(preset.base_url)
+            self._translate_model_combo.clear()
+            self._translate_model_combo.addItems(list(preset.models))
+            self._translate_model_combo.setCurrentText(preset.default_model)
+            self._draft_model_combo.clear()
+            self._draft_model_combo.addItems(list(preset.models))
+            self._draft_model_combo.setCurrentText(preset.default_model)
+
     def _populate_values(self) -> None:
-        c = self._config
-        self._api_key_edit.setText(c.api_key)
-        self._base_url_edit.setText(c.base_url)
-        self._proxy_edit.setText(c.proxy)
+        self._populating = True
+        try:
+            c = self._config
+            provider_key = c.provider if c.provider in PROVIDER_PRESETS else "openai"
+            for i in range(self._provider_combo.count()):
+                if self._provider_combo.itemData(i) == provider_key:
+                    self._provider_combo.setCurrentIndex(i)
+                    break
+            preset = get_provider_preset(provider_key)
+            self._update_provider_hints(provider_key)
+            self._api_key_edit.setText(c.api_key)
+            self._base_url_edit.setText(c.base_url or preset.base_url)
+            self._proxy_edit.setText(c.proxy)
 
-        mode_map = {
-            MODE_DIRECT: 0,
-            MODE_REALTIME: 1,
-            MODE_SIMULTANEOUS: 2,
-            MODE_SEGMENT: 3,
-        }
-        self._mode_combo.setCurrentIndex(mode_map.get(c.normalized_mode(), 0))
-        self._direct_model_combo.setCurrentText(c.direct_model)
-        self._realtime_asr_combo.setCurrentText(c.asr_model_realtime)
-        self._translate_model_combo.setCurrentText(c.translate_model)
-        self._draft_model_combo.setCurrentText(c.draft_translate_model)
+            mode_map = {
+                MODE_DIRECT: 0,
+                MODE_REALTIME: 1,
+                MODE_SIMULTANEOUS: 2,
+                MODE_SEGMENT: 3,
+            }
+            self._mode_combo.setCurrentIndex(mode_map.get(c.normalized_mode(), 0))
+            self._direct_model_combo.setCurrentText(c.direct_model)
+            self._realtime_asr_combo.setCurrentText(c.asr_model_realtime)
+            if preset.models:
+                self._translate_model_combo.clear()
+                self._translate_model_combo.addItems(list(preset.models))
+                self._draft_model_combo.clear()
+                self._draft_model_combo.addItems(list(preset.models))
+            self._translate_model_combo.setCurrentText(c.translate_model)
+            self._draft_model_combo.setCurrentText(c.draft_translate_model)
 
-        self._refresh_devices()
+            self._refresh_devices()
 
-        for i in range(self._src_lang_combo.count()):
-            if self._src_lang_combo.itemData(i) == c.source_language:
-                self._src_lang_combo.setCurrentIndex(i)
-                break
-        if c.target_language in _TARGET_OPTIONS:
-            self._tgt_lang_combo.setCurrentText(c.target_language)
+            for i in range(self._src_lang_combo.count()):
+                if self._src_lang_combo.itemData(i) == c.source_language:
+                    self._src_lang_combo.setCurrentIndex(i)
+                    break
+            if c.target_language in _TARGET_OPTIONS:
+                self._tgt_lang_combo.setCurrentText(c.target_language)
 
-        self._bilingual_chk.setChecked(c.bilingual)
-        self._history_chk.setChecked(c.show_history_line)
-        self._src_top_chk.setChecked(c.source_on_top)
-        self._noise_reduction_chk.setChecked(c.noise_reduction)
-        self._zh_size_spin.setValue(c.zh_font_size)
-        self._src_size_spin.setValue(c.source_font_size)
-        self._opacity_slider.setValue(c.bg_opacity)
-        self._opacity_val.setText(str(c.bg_opacity))
-        self._vad_threshold_spin.setValue(c.vad_threshold)
-        self._silence_ms_spin.setValue(c.silence_duration_ms)
-        self._max_turn_spin.setValue(c.max_turn_seconds)
-        self._context_edit.setPlainText(c.drama_context)
+            self._bilingual_chk.setChecked(c.bilingual)
+            self._history_chk.setChecked(c.show_history_line)
+            self._src_top_chk.setChecked(c.source_on_top)
+            self._noise_reduction_chk.setChecked(c.noise_reduction)
+            self._zh_size_spin.setValue(c.zh_font_size)
+            self._src_size_spin.setValue(c.source_font_size)
+            self._opacity_slider.setValue(c.bg_opacity)
+            self._opacity_val.setText(str(c.bg_opacity))
+            self._vad_threshold_spin.setValue(c.vad_threshold)
+            self._silence_ms_spin.setValue(c.silence_duration_ms)
+            self._max_turn_spin.setValue(c.max_turn_seconds)
+            self._context_edit.setPlainText(c.drama_context)
+        finally:
+            self._populating = False
 
     def _toggle_api_key_visibility(self) -> None:
         if self._api_key_edit.echoMode() == QLineEdit.EchoMode.Password:
@@ -411,8 +459,10 @@ class SettingsDialog(QDialog):
 
     def _collect_config(self) -> AppConfig:
         c = copy.deepcopy(self._config)
+        c.provider = str(self._provider_combo.currentData() or "openai")
+        preset = get_provider_preset(c.provider)
         c.api_key = self._api_key_edit.text().strip()
-        c.base_url = self._base_url_edit.text().strip() or "https://api.openai.com/v1"
+        c.base_url = self._base_url_edit.text().strip() or preset.base_url or "https://api.openai.com/v1"
         c.proxy = self._proxy_edit.text().strip()
         c.mode = str(self._mode_combo.currentData())
         c.direct_model = self._direct_model_combo.currentText().strip() or "gpt-realtime-2.1-mini"

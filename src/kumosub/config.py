@@ -34,7 +34,8 @@ class AppConfig:
 
     config_version: int = CURRENT_CONFIG_VERSION
 
-    # OpenAI connection
+    # OpenAI-compatible provider connection
+    provider: str = "openai"
     api_key: str = ""
     base_url: str = DEFAULT_BASE_URL
     proxy: str = ""
@@ -52,6 +53,11 @@ class AppConfig:
     target_language: str = "简体中文"
     drama_context: str = ""
     noise_reduction: bool = False
+
+    # Offline local video -> SRT settings
+    offline_asr_model: str = "gpt-4o-transcribe-diarize"
+    offline_bilingual: bool = True
+    offline_include_speaker: bool = True
 
     # Audio capture
     audio_device_index: int | None = None
@@ -78,8 +84,13 @@ class AppConfig:
     window_h: int = 176
 
     def effective_api_key(self) -> str:
-        """Return configured API key or fall back to OPENAI_API_KEY env var."""
-        return self.api_key.strip() or os.environ.get("OPENAI_API_KEY", "").strip()
+        """Return configured API key, OPENAI_API_KEY env var, or 'ollama' for local mode."""
+        key = self.api_key.strip() or os.environ.get("OPENAI_API_KEY", "").strip()
+        if key:
+            return key
+        if (self.provider or "").strip().lower() == "ollama":
+            return "ollama"
+        return ""
 
     def normalized_base_url(self) -> str:
         """Return base URL without trailing slash, defaulting to OpenAI v1."""

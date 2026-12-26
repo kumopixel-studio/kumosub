@@ -1,0 +1,41 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-extension:
+    name: Package Extension & Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run extension unit tests
+        run: node --test extension/tests/parsers.test.mjs
+      - name: Build extension zip
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p dist
+          ZIP_PATH="dist/kumosub-extension-${TAG}.zip"
+          (cd extension && zip -r "../${ZIP_PATH}" . -x "tests/*" "*.test.mjs")
+          ls -lh "${ZIP_PATH}"
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          ZIP_PATH="dist/kumosub-extension-${TAG}.zip"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ZIP_PATH}" --clobber
+          else
+            gh release create "${TAG}" "${ZIP_PATH}" --title "KumoSub ${TAG}" --generate-notes
+          fi

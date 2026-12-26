@@ -51,6 +51,7 @@ class OverlayWindow(QWidget):
     toggle_mode_requested = Signal()
     settings_requested = Signal()
     toggle_lock_requested = Signal()
+    video_srt_requested = Signal()
     export_srt_requested = Signal()
     quit_requested = Signal()
     geometry_changed = Signal(int, int, int, int)
@@ -160,6 +161,13 @@ class OverlayWindow(QWidget):
         self._lock_btn.setToolTip("开启鼠标穿透，按 Ctrl+Alt+L 解锁")
         self._lock_btn.clicked.connect(self.toggle_lock_requested.emit)
         tb_layout.addWidget(self._lock_btn)
+
+        self._video_srt_btn = QPushButton("🎬 视频SRT", self._toolbar)
+        self._video_srt_btn.setStyleSheet(btn_style)
+        self._video_srt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._video_srt_btn.setToolTip("本地视频一键生成区分说话人的双语 SRT 字幕")
+        self._video_srt_btn.clicked.connect(self.video_srt_requested.emit)
+        tb_layout.addWidget(self._video_srt_btn)
 
         self._export_btn = QPushButton("💾 导出SRT", self._toolbar)
         self._export_btn.setStyleSheet(btn_style)

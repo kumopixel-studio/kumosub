@@ -3,7 +3,16 @@ import { createRequire } from "node:module";
 import test from "node:test";
 
 import {
+  clearAll as clearCacheDb,
+  count as countCacheDb,
+  getMany as getManyCacheDb,
+  putMany as putManyCacheDb,
+} from "../background/cache_db.js";
+import {
+  PROVIDER_PRESETS,
   buildBatchRequestBody,
+  effectiveApiKey,
+  estimateUsageCostUsd,
   isReasoningModel,
   parseBatchTranslationResponse,
   translateBatch,
@@ -177,7 +186,7 @@ test("parseBatchTranslationResponse handles clean JSON, fenced JSON, and partial
   });
 });
 
-test("translateBatch sends request with mock fetch and maps results strictly by ID", async () => {
+test("translateBatch sends request with mock fetch and returns translations + usage", async () => {
   let capturedUrl = "";
   let capturedBody = null;
   const mockFetch = async (url, init) => {
@@ -188,6 +197,7 @@ test("translateBatch sends request with mock fetch and maps results strictly by 
       status: 200,
       async json() {
         return {
+          usage: { prompt_tokens: 1000, completion_tokens: 200 },
           choices: [
             {
               message: {
@@ -216,10 +226,111 @@ test("translateBatch sends request with mock fetch and maps results strictly by 
   );
   assert.equal(capturedUrl, "https://api.openai.com/v1/chat/completions");
   assert.equal(capturedBody.reasoning_effort, "none");
-  assert.deepEqual(out, {
+  assert.deepEqual(out.translations, {
     10: "算了，也没辙",
     11: "- 没事吧？\n- 嗯，挺好的",
   });
+  assert.equal(out.usage.promptTokens, 1000);
+  assert.equal(out.usage.completionTokens, 200);
+  assert.ok(out.usage.costUsd > 0);
+});
+
+test("PROVIDER_PRESETS, estimateUsageCostUsd, and Ollama zero-key support", async () => {
+  assert.deepEqual(Object.keys(PROVIDER_PRESETS), [
+    "openai",
+    "deepseek",
+    "bailian",
+    "gemini",
+    "ollama",
+    "custom",
+  ]);
+  assert.equal(effectiveApiKey({ provider: "ollama", apiKey: "" }), "ollama");
+  assert.equal(effectiveApiKey({ provider: "openai", apiKey: "" }), "");
+
+  assert.equal(estimateUsageCostUsd("qwen2.5:14b", 50000, 10000), 0);
+  assert.equal(estimateUsageCostUsd("unknown-model", 50000, 10000), 0);
+  const gptCost = estimateUsageCostUsd("gpt-5.4-mini", 1_000_000, 1_000_000);
+  assert.ok(Math.abs(gptCost - 5.25) < 1e-6);
+  const datedCost = estimateUsageCostUsd("gpt-5.4-mini-2026-01-01", 1_000_000, 0);
+  assert.ok(Math.abs(datedCost - 0.75) < 1e-6);
+
+  let authHeader = "";
+  const mockFetch = async (_url, init) => {
+    authHeader = init.headers.Authorization;
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          usage: { prompt_tokens: 120, completion_tokens: 30 },
+          choices: [{ message: { content: '{"translations":[{"i":1,"t":"算了"}]}' } }],
+        };
+      },
+    };
+  };
+  const res = await translateBatch(
+    { provider: "ollama", apiKey: "", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5:14b" },
+    [{ id: 1, text: "しょうがない" }],
+    [],
+    mockFetch
+  );
+  assert.equal(authHeader, "Bearer ollama");
+  assert.equal(res.translations[1], "算了");
+  assert.equal(res.usage.costUsd, 0);
+});
+
+test("translateBatch retries once without response_format on HTTP 400 error", async () => {
+  const bodies = [];
+  let callCount = 0;
+  const mockFetch = async (_url, init) => {
+    callCount++;
+    bodies.push(JSON.parse(init.body));
+    if (callCount === 1) {
+      return {
+        ok: false,
+        status: 400,
+        async text() {
+          return "Unsupported parameter: response_format json_object";
+        },
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          usage: { prompt_tokens: 80, completion_tokens: 20 },
+          choices: [{ message: { content: '{"translations":[{"i":5,"t":"不会吧"}]}' } }],
+        };
+      },
+    };
+  };
+
+  const res = await translateBatch(
+    { provider: "custom", apiKey: "test-key", baseUrl: "http://localhost:8000/v1", model: "local-llm" },
+    [{ id: 5, text: "まさか" }],
+    [],
+    mockFetch
+  );
+  assert.equal(callCount, 2);
+  assert.deepEqual(bodies[0].response_format, { type: "json_object" });
+  assert.equal(bodies[1].response_format, undefined);
+  assert.equal(res.translations[5], "不会吧");
+});
+
+test("cache_db stores, retrieves, counts, and clears entries via fallback", async () => {
+  await clearCacheDb();
+  assert.equal(await countCacheDb(), 0);
+  await putManyCacheDb([
+    { key: "k1", value: "算了", ts: 100 },
+    { key: "k2", value: "不会吧", ts: 200 },
+  ]);
+  assert.equal(await countCacheDb(), 2);
+  const hits = await getManyCacheDb(["k1", "k3"]);
+  assert.equal(hits.get("k1"), "算了");
+  assert.equal(hits.has("k3"), false);
+  await clearCacheDb();
+  assert.equal(await countCacheDb(), 0);
 });
 
 test("formatSrtTimestamp and exportTimelineToSrt export bilingual and zh-only SRT", () => {

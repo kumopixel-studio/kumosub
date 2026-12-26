@@ -43,6 +43,7 @@ class TrayController(QSystemTrayIcon):
     toggle_run_requested = Signal()
     toggle_lock_requested = Signal()
     toggle_bilingual_requested = Signal()
+    video_srt_requested = Signal()
     export_srt_requested = Signal()
     settings_requested = Signal()
     quit_requested = Signal()
@@ -69,6 +70,10 @@ class TrayController(QSystemTrayIcon):
         menu.addAction(self._bi_action)
 
         menu.addSeparator()
+        video_srt_action = QAction("本地视频生成 SRT...", menu)
+        video_srt_action.triggered.connect(self.video_srt_requested.emit)
+        menu.addAction(video_srt_action)
+
         export_action = QAction("导出 SRT 字幕...", menu)
         export_action.triggered.connect(self.export_srt_requested.emit)
         menu.addAction(export_action)

@@ -1,6 +1,6 @@
 [project]
 name = "kumosub"
-version = "1.0.0"
+version = "1.1.0"
 description = "Windows real-time bilingual subtitle overlay powered by OpenAI Realtime Transcription and context-aware translation."
 readme = "README.md"
 license = { text = "MIT" }
@@ -25,6 +25,7 @@ dev = [
 
 [project.scripts]
 kumosub = "kumosub.main:main"
+kumosub-srt = "kumosub.cli_srt:main"
 
 [build-system]
 requires = ["hatchling>=1.25.0"]
