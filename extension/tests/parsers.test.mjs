@@ -12,18 +12,21 @@ import {
   PROVIDER_PRESETS,
   STYLE_PRESETS,
   buildBatchRequestBody,
+  buildBatchSystemPrompt,
   buildRealtimeSessionUpdate,
   buildRealtimeWsUrl,
   effectiveApiKey,
   estimateUsageCostUsd,
   isReasoningModel,
   parseBatchTranslationResponse,
+  stripTranslatedSpeakerPrefix,
   translateBatch,
 } from "../background/translator_core.js";
 
 const require = createRequire(import.meta.url);
 const {
   stripRubyAndTags,
+  stripSdhSpeakerLabels,
   parseVTT,
   parseSRT,
   parseTTML,
@@ -497,4 +500,47 @@ test("TimelineStore fuzzy-deduplicates and caps getActiveCues(t, 2)", () => {
     capped.map((c) => c.text),
     ["line B", "line C"]
   );
+});
+
+test("stripSdhSpeakerLabels removes SDH speaker prefixes while preserving placeholders and times", () => {
+  assert.equal(stripSdhSpeakerLabels("JOHN: Wait a second!"), "Wait a second!");
+  assert.equal(
+    stripSdhSpeakerLabels("- DR. SMITH: Go!\n- SARAH: Coming!"),
+    "- Go!\n- Coming!"
+  );
+  assert.equal(stripSdhSpeakerLabels("（麻美）ちょっと待ってよ"), "ちょっと待ってよ");
+  assert.equal(stripSdhSpeakerLabels("麻美：ちょっと待ってよ"), "ちょっと待ってよ");
+  assert.equal(stripSdhSpeakerLabels("[John] Hey there"), "Hey there");
+  assert.equal(stripSdhSpeakerLabels("- [John] Wait!"), "- Wait!");
+  assert.equal(stripSdhSpeakerLabels("[speaking Japanese]"), "[speaking Japanese]");
+  assert.equal(stripSdhSpeakerLabels("Wait: what?"), "Wait: what?");
+  assert.equal(stripSdhSpeakerLabels("12:30"), "12:30");
+  // End-to-end via stripRubyAndTags
+  assert.equal(stripRubyAndTags("<v John>JOHN: (sigh) Let's go</v>"), "Let's go");
+});
+
+test("stripTranslatedSpeakerPrefix and parseBatchTranslationResponse drop stray speaker names", () => {
+  assert.equal(stripTranslatedSpeakerPrefix("麻美：算了，也没辙"), "算了，也没辙");
+  assert.equal(
+    stripTranslatedSpeakerPrefix("- 麻美：没事吧？\n- 夏希：没事"),
+    "- 没事吧？\n- 没事"
+  );
+  assert.equal(stripTranslatedSpeakerPrefix("（旁白）三年后"), "三年后");
+  assert.equal(stripTranslatedSpeakerPrefix("【男声】谁啊？"), "谁啊？");
+  assert.equal(stripTranslatedSpeakerPrefix("（日语对白）"), "（日语对白）");
+  assert.equal(stripTranslatedSpeakerPrefix("12:30见"), "12:30见");
+  assert.equal(stripTranslatedSpeakerPrefix("比如：明天见"), "比如：明天见");
+  assert.equal(stripTranslatedSpeakerPrefix("问题是：我们没钱"), "问题是：我们没钱");
+
+  const raw = JSON.stringify({
+    translations: [
+      { i: 1, t: "麻美：算了，也没辙" },
+      { i: 2, t: "（男声）谁啊？" },
+    ],
+  });
+  assert.deepEqual(parseBatchTranslationResponse(raw, [1, 2]), {
+    1: "算了，也没辙",
+    2: "谁啊？",
+  });
+  assert.ok(buildBatchSystemPrompt({}).includes("严禁在译文开头输出说话人姓名"));
 });

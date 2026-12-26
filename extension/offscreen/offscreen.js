@@ -6,6 +6,7 @@ import {
   buildRealtimeWsUrl,
   effectiveApiKey,
   normalizedBaseUrl,
+  stripTranslatedSpeakerPrefix,
 } from "../background/translator_core.js";
 
 let activeState = null;
@@ -38,7 +39,7 @@ function sendSubtitleUpdate(tabId, sourceText, translatedText, final) {
       type: "OFFSCREEN_LIVE_UPDATE",
       tabId,
       sourceText,
-      translatedText,
+      translatedText: stripTranslatedSpeakerPrefix(translatedText),
       final,
     })
     .catch(() => {});

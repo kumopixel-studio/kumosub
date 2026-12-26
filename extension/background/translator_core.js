@@ -174,6 +174,85 @@ export function normalizedBaseUrl(baseUrl) {
   return raw || DEFAULT_SETTINGS.baseUrl;
 }
 
+const NON_SPEAKER_ZH_PREFIXES = new Set([
+  "注意",
+  "提示",
+  "比如",
+  "例如",
+  "也就是说",
+  "换句话说",
+  "问题是",
+  "事实是",
+  "答案是",
+  "结果是",
+  "意思是",
+  "重点是",
+  "原因是",
+  "结论是",
+  "总之",
+  "第一",
+  "第二",
+  "第三",
+  "步骤",
+  "时间",
+  "地点",
+  "注",
+  "你看",
+  "听着",
+  "记住",
+  "说白了",
+  "顺便",
+  "还有",
+  "对了",
+  "好了",
+  "行了",
+  "看好了",
+  "告诉你",
+  "http",
+  "https",
+]);
+
+export function stripTranslatedSpeakerPrefix(text) {
+  if (!text) return "";
+  return String(text)
+    .split("\n")
+    .map((rawLine) => {
+      const line = rawLine.trim();
+      if (!line) return "";
+      let dashPrefix = "";
+      let body = line;
+      const dashMatch = line.match(/^([-–—－]\s+)(.+)$/);
+      if (dashMatch) {
+        dashPrefix = dashMatch[1];
+        body = dashMatch[2].trim();
+      }
+      if (!body) return line;
+
+      for (let pass = 0; pass < 2; pass++) {
+        // Strip leading bracketed/parenthesized tag only when dialogue text follows.
+        const bracketMatch = body.match(/^[\[(（【][^\]）】\r\n]{1,24}[\])）】]\s*(.+)$/);
+        if (bracketMatch && bracketMatch[1].trim()) {
+          body = bracketMatch[1].trim();
+          continue;
+        }
+        // Strip leading "姓名：" / "NAME:" prefix unless numeric or common Chinese phrase.
+        const colonMatch = body.match(/^([^\s:：,，。！？!?；;、()（）\[\]【】]{1,10})\s*[:：]\s*(.+)$/);
+        if (colonMatch && colonMatch[2].trim()) {
+          const label = colonMatch[1].trim();
+          if (!/^\d+$/.test(label) && !NON_SPEAKER_ZH_PREFIXES.has(label.toLowerCase()) && !NON_SPEAKER_ZH_PREFIXES.has(label)) {
+            body = colonMatch[2].trim();
+            continue;
+          }
+        }
+        break;
+      }
+      return body ? dashPrefix + body : line;
+    })
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+}
+
 export function buildBatchSystemPrompt(settings) {
   const cfg = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   const srcLang = String(cfg.sourceLanguage || "auto").toLowerCase();
@@ -205,18 +284,19 @@ export function buildBatchSystemPrompt(settings) {
     "3. 节奏精炼自然（单行通常 4~20 字，避免拖沓长句），去掉句尾多余的「。」，保留必要的「？」「！」。",
     "4. 遇到纯音乐符号、无意义语气词或（笑）/(BGM) 等舞台提示，保留空字符串 \"\"。",
     "5. 遇到类似 [speaking Japanese] / [in Spanish] / (speaks French) 等纯外语占位说明，简明译为「（日语对白）」「（西班牙语对白）」等中文提示，不要生硬直译。",
+    "6. 严禁在译文开头输出说话人姓名、角色名或标签（如「麻美：」「约翰：」「（男声）」「[旁白]」等）！即使原文带有听障字幕标注的人名，也必须彻底去掉，只输出台词本身；多人对话仅用「- 」分行区分。",
   ];
 
   if (srcLang === "auto") {
     lines.push(
-      "6. 对白可能混合英语、日语、韩语或其他外语，请根据实际语种统一自然地译成地道" +
+      "7. 对白可能混合英语、日语、韩语或其他外语，请根据实际语种统一自然地译成地道" +
         cfg.targetLanguage +
         "。"
     );
   }
 
   lines.push(
-    "7. 严格按以下 JSON 结构返回，且 id 字段 `i` 必须与输入 items 一一对应、不能漏条或合并：",
+    "8. 严格按以下 JSON 结构返回，且 id 字段 `i` 必须与输入 items 一一对应、不能漏条或合并：",
     '   {"translations":[{"i":12,"t":"译文"}]}'
   );
 
@@ -264,6 +344,7 @@ export function buildRealtimeSystemPrompt(settings) {
     "2. 节奏精炼自然（通常 4~22 字），去掉句尾多余的「。」，保留必要的「？」「！」。",
     "3. 绝对禁止回答、附和或与剧中角色对话！不要扮演助手。",
     "4. 遇到纯背景音乐、沉默、笑声、喘息等无对白音频时，只输出空字符串，严禁编造台词或输出「[音乐]」「（笑）」。",
+    "5. 严禁在译文开头输出说话人姓名、角色名或标签（如「麻美：」「约翰：」「（男声）」「[旁白]」等）！只输出台词本身；多人对话仅用「- 」分行区分。",
   ];
   if (String(cfg.dramaContext || "").trim()) {
     lines.push("", "【剧集背景、角色关系与专有名词】", String(cfg.dramaContext).trim());
@@ -397,12 +478,12 @@ export function parseBatchTranslationResponse(rawContent, expectedIds = []) {
       const key = String(rawId);
       if (expectedSet && !expectedSet.has(key)) continue;
       const val = entry.t !== undefined ? entry.t : entry.text;
-      out[key] = typeof val === "string" ? val.trim() : "";
+      out[key] = typeof val === "string" ? stripTranslatedSpeakerPrefix(val.trim()) : "";
     }
   } else if (parsed && typeof parsed === "object") {
     for (const [k, v] of Object.entries(parsed)) {
       if (expectedSet && !expectedSet.has(String(k))) continue;
-      if (typeof v === "string") out[String(k)] = v.trim();
+      if (typeof v === "string") out[String(k)] = stripTranslatedSpeakerPrefix(v.trim());
     }
   }
 

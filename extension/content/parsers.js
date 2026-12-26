@@ -21,6 +21,94 @@
       });
   }
 
+  const NON_SPEAKER_CJK_LABELS = new Set([
+    "注意",
+    "提示",
+    "比如",
+    "例如",
+    "结果",
+    "原因",
+    "问题",
+    "答案",
+    "意思",
+    "重点",
+    "结论",
+    "第一",
+    "第二",
+    "第三",
+    "时间",
+    "地点",
+  ]);
+  const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+
+  function stripSingleLineSpeakerLabel(rawLine) {
+    const line = String(rawLine || "").trim();
+    if (!line || isForeignLanguagePlaceholder(line)) return line;
+
+    let dashPrefix = "";
+    let body = line;
+    const dashMatch = line.match(/^([-–—－]\s+)(.+)$/);
+    if (dashMatch) {
+      dashPrefix = dashMatch[1];
+      body = dashMatch[2].trim();
+    }
+    if (!body || isForeignLanguagePlaceholder(body)) return line;
+
+    for (let pass = 0; pass < 2; pass++) {
+      let changed = false;
+
+      // Leading bracketed/parenthesized speaker or SDH tag followed by dialogue.
+      const bracketMatch = body.match(/^[\[(（【][^\]）】\r\n]{1,32}[\])）】]\s*(.+)$/);
+      if (bracketMatch && bracketMatch[1].trim()) {
+        body = bracketMatch[1].trim();
+        changed = true;
+        continue;
+      }
+
+      // Leading ALL-CAPS ASCII speaker prefix (e.g. "JOHN: Wait!", "DR. SMITH: Go!").
+      const asciiMatch = body.match(/^([A-Z][A-Z0-9 .'\-]{1,24}):\s+(.+)$/);
+      if (asciiMatch && asciiMatch[2].trim()) {
+        const label = asciiMatch[1].trim();
+        if (!/^\d+$/.test(label)) {
+          body = asciiMatch[2].trim();
+          changed = true;
+          continue;
+        }
+      }
+
+      // Leading CJK/Kana/Hangul speaker prefix + colon (e.g. "麻美：ちょっと待って").
+      const cjkMatch = body.match(
+        /^([\u3040-\u30ff\u3400-\u9fff\uac00-\ud7afA-Za-z0-9·・]{1,10})\s*[:：]\s*(.+)$/
+      );
+      if (cjkMatch && cjkMatch[2].trim()) {
+        const label = cjkMatch[1].trim();
+        if (
+          CJK_CHAR_RE.test(label) &&
+          !/^\d+$/.test(label) &&
+          !NON_SPEAKER_CJK_LABELS.has(label)
+        ) {
+          body = cjkMatch[2].trim();
+          changed = true;
+          continue;
+        }
+      }
+
+      if (!changed) break;
+    }
+
+    return body ? dashPrefix + body : line;
+  }
+
+  function stripSdhSpeakerLabels(text) {
+    if (!text) return "";
+    return String(text)
+      .split("\n")
+      .map(stripSingleLineSpeakerLabel)
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+  }
+
   function stripRubyAndTags(text) {
     if (!text) return "";
     let s = String(text);
@@ -43,7 +131,7 @@
         return line.replace(/[ \t\u00A0]+/g, " ").trim();
       })
       .filter(Boolean);
-    return lines.join("\n").trim();
+    return stripSdhSpeakerLabels(lines.join("\n").trim());
   }
 
   function parseTimestamp(raw, tickRate, frameRate) {
@@ -513,6 +601,7 @@
 
   const api = {
     stripRubyAndTags,
+    stripSdhSpeakerLabels,
     parseTimestamp,
     parseVTT,
     parseSRT,

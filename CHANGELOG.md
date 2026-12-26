@@ -2,6 +2,15 @@
 
 All notable changes to KumoSub are documented in this file.
 
+## [1.2.2] - 2026-12-26
+
+### Fixed
+- **Eliminated Stray Speaker-Name Prefixes in Subtitles**:
+  - Added `stripSdhSpeakerLabels` in `extension/content/parsers.js` (invoked via `stripRubyAndTags`) to remove SDH labels like `JOHN:`, `- DR. SMITH:`, `[John]`, `（麻美）`, and `麻美：` while preserving standalone foreign-language placeholders (`[speaking Japanese]`), timestamps (`12:30`), and normal phrases.
+  - Added `stripTranslatedSpeakerPrefix` in `extension/background/translator_core.js` (applied inside `parseBatchTranslationResponse` and `offscreen/offscreen.js`) to sanitize stray character/role prefixes while preserving standalone `（日语对白）` and Chinese phrases (`比如：`, `问题是：`, `12:30见`).
+  - Strengthened batch, realtime, and desktop fansub prompts (`translator_core.js`, `src/kumosub/engines/translator.py`, `src/kumosub/offline_srt.py`) to explicitly ban outputting speaker names.
+  - Bumped IndexedDB cache key prefix to `v2|` so older speaker-prefixed cached lines are bypassed automatically.
+
 ## [1.2.1] - 2026-12-26
 
 ### Fixed
