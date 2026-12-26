@@ -514,6 +514,53 @@ export function buildBatchRequestBody(settings, items, context = [], opts = {}) 
   return body;
 }
 
+function extractTranslationEntries(parsed) {
+  if (Array.isArray(parsed)) return { list: parsed, mapObj: null };
+  if (!parsed || typeof parsed !== "object") return { list: null, mapObj: null };
+  const wrapperKeys = [
+    "translations",
+    "items",
+    "results",
+    "data",
+    "subtitles",
+    "output",
+  ];
+  for (const k of wrapperKeys) {
+    const val = parsed[k];
+    if (Array.isArray(val)) return { list: val, mapObj: null };
+    if (val && typeof val === "object" && k === "translations") {
+      return { list: null, mapObj: val };
+    }
+  }
+  for (const val of Object.values(parsed)) {
+    if (Array.isArray(val) && val.some((x) => x && typeof x === "object")) {
+      return { list: val, mapObj: null };
+    }
+  }
+  return { list: null, mapObj: parsed };
+}
+
+function salvageTruncatedJsonTranslations(rawText, expectedSet, multilineIds) {
+  const out = {};
+  const re =
+    /\{\s*"(?:i|id|index)"\s*:\s*"?(\d+)"?\s*,\s*"(?:t|text|zh|translation|target)"\s*:\s*"((?:\\.|[^"\\])*)"/g;
+  let m;
+  while ((m = re.exec(rawText)) !== null) {
+    const key = String(m[1]);
+    if (expectedSet && !expectedSet.has(key)) continue;
+    let decoded = "";
+    try {
+      decoded = JSON.parse(`"${m[2]}"`);
+    } catch (_) {
+      decoded = m[2].replace(/\\n/g, "\n").replace(/\\"/g, '"');
+    }
+    out[key] = stripTranslatedSpeakerPrefix(String(decoded || "").trim(), {
+      allowMultiline: multilineIds.has(key),
+    });
+  }
+  return out;
+}
+
 export function parseBatchTranslationResponse(rawContent, expectedIds = [], sourceItems = null) {
   let text = String(rawContent || "").trim();
   if (!text) return {};
@@ -521,23 +568,6 @@ export function parseBatchTranslationResponse(rawContent, expectedIds = [], sour
   const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenceMatch) {
     text = fenceMatch[1].trim();
-  }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch (_) {
-    const start = text.indexOf("{");
-    const end = text.lastIndexOf("}");
-    if (start !== -1 && end > start) {
-      try {
-        parsed = JSON.parse(text.slice(start, end + 1));
-      } catch (__) {
-        return {};
-      }
-    } else {
-      return {};
-    }
   }
 
   const expectedSet =
@@ -554,28 +584,59 @@ export function parseBatchTranslationResponse(rawContent, expectedIds = [], sour
     }
   }
 
-  const list = Array.isArray(parsed)
-    ? parsed
-    : Array.isArray(parsed && parsed.translations)
-      ? parsed.translations
-      : null;
+  let parsed = null;
+  let parseOk = false;
+  try {
+    parsed = JSON.parse(text);
+    parseOk = true;
+  } catch (_) {
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      try {
+        parsed = JSON.parse(text.slice(start, end + 1));
+        parseOk = true;
+      } catch (__) {
+        parseOk = false;
+      }
+    }
+  }
 
+  if (!parseOk) {
+    return salvageTruncatedJsonTranslations(text, expectedSet, multilineIds);
+  }
+
+  const { list, mapObj } = extractTranslationEntries(parsed);
   const out = {};
   if (list) {
     for (const entry of list) {
       if (!entry || typeof entry !== "object") continue;
-      const rawId = entry.i !== undefined ? entry.i : entry.id;
+      const rawId =
+        entry.i !== undefined
+          ? entry.i
+          : entry.id !== undefined
+            ? entry.id
+            : entry.index;
       if (rawId === undefined || rawId === null) continue;
       const key = String(rawId);
       if (expectedSet && !expectedSet.has(key)) continue;
-      const val = entry.t !== undefined ? entry.t : entry.text;
+      const val =
+        entry.t !== undefined
+          ? entry.t
+          : entry.text !== undefined
+            ? entry.text
+            : entry.zh !== undefined
+              ? entry.zh
+              : entry.translation !== undefined
+                ? entry.translation
+                : entry.target;
       out[key] =
         typeof val === "string"
           ? stripTranslatedSpeakerPrefix(val.trim(), { allowMultiline: multilineIds.has(key) })
           : "";
     }
-  } else if (parsed && typeof parsed === "object") {
-    for (const [k, v] of Object.entries(parsed)) {
+  } else if (mapObj && typeof mapObj === "object") {
+    for (const [k, v] of Object.entries(mapObj)) {
       const key = String(k);
       if (expectedSet && !expectedSet.has(key)) continue;
       if (typeof v === "string") {
@@ -617,17 +678,23 @@ export async function translateBatch(
   const expectedIds = items.map((x) => x.id);
   let droppedResponseFormat = false;
 
+  const safeFetch =
+    fetchImpl === globalThis.fetch ? (u, init) => globalThis.fetch(u, init) : fetchImpl;
   let lastErr = null;
   for (let attempt = 0; attempt < 3; attempt++) {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 20000) : null;
     try {
-      const resp = await fetchImpl(endpoint, {
+      const fetchInit = {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify(reqBody),
-      });
+      };
+      if (controller) fetchInit.signal = controller.signal;
+      const resp = await safeFetch(endpoint, fetchInit);
 
       if (resp.ok) {
         const data = await resp.json();
@@ -671,12 +738,15 @@ export async function translateBatch(
       }
       throw new Error(`翻译请求失败 (${resp.status}): ${errText.slice(0, 220)}`);
     } catch (err) {
-      lastErr = err;
-      if (attempt < 2 && /暂忙|network|fetch/i.test(String(err && err.message))) {
+      const isAbort = err && err.name === "AbortError";
+      lastErr = isAbort ? new Error("翻译请求超时，请检查网络或代理") : err;
+      if (attempt < 2 && (isAbort || /暂忙|超时|network|fetch/i.test(String(lastErr && lastErr.message)))) {
         await sleep(500 * Math.pow(2, attempt));
         continue;
       }
-      throw err;
+      throw lastErr;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

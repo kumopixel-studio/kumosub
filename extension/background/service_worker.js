@@ -220,13 +220,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       for (const entry of entries) {
         if (translationCache.has(entry.key)) {
           const val = translationCache.get(entry.key);
-          entry.cached = true;
-          entry.value = val;
-          result[String(entry.item.id)] = val;
-          cacheHits++;
-        } else {
-          notInMemory.push(entry);
+          if (val && String(val).trim()) {
+            entry.cached = true;
+            entry.value = val;
+            result[String(entry.item.id)] = val;
+            cacheHits++;
+            continue;
+          }
         }
+        notInMemory.push(entry);
       }
 
       if (notInMemory.length > 0) {
@@ -234,11 +236,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         for (const entry of notInMemory) {
           if (dbHits.has(entry.key)) {
             const val = dbHits.get(entry.key);
-            entry.cached = true;
-            entry.value = val;
-            result[String(entry.item.id)] = val;
-            putMemory(entry.key, val);
-            cacheHits++;
+            if (val && String(val).trim()) {
+              entry.cached = true;
+              entry.value = val;
+              result[String(entry.item.id)] = val;
+              putMemory(entry.key, val);
+              cacheHits++;
+            }
           }
         }
       }
@@ -267,10 +271,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const effectiveAfter = [...trailingAfter, ...after].slice(0, 6);
         const apiItems = entries.slice(firstMiss, lastMiss + 1).map((e) => e.item);
 
-        const freshRes = await translateBatch(settings, apiItems, effectiveContext, fetch, {
-          after: effectiveAfter,
-          mediaTitle,
-        });
+        const freshRes = await translateBatch(
+          settings,
+          apiItems,
+          effectiveContext,
+          (u, init) => fetch(u, init),
+          {
+            after: effectiveAfter,
+            mediaTitle,
+          }
+        );
         const fresh = freshRes && freshRes.translations ? freshRes.translations : {};
         usage = freshRes && freshRes.usage ? freshRes.usage : usage;
 

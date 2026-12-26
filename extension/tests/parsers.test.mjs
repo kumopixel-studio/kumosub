@@ -205,6 +205,24 @@ test("parseBatchTranslationResponse handles clean JSON, fenced JSON, and partial
   assert.deepEqual(parseBatchTranslationResponse(fenced, [3, 4]), {
     3: "不会吧",
   });
+
+  // Alternate wrapper keys, nested maps, alternate text keys, and truncated JSON salvage
+  assert.deepEqual(
+    parseBatchTranslationResponse('{"items":[{"id":1,"zh":"快点"},{"id":2,"translation":"没事"}]}', [1, 2]),
+    { 1: "快点", 2: "没事" }
+  );
+  assert.deepEqual(
+    parseBatchTranslationResponse('{"results":[{"index":5,"text":"走吧"}]}', [5]),
+    { 5: "走吧" }
+  );
+  assert.deepEqual(
+    parseBatchTranslationResponse('{"translations":{"1":"算了","2":"没事"}}', [1, 2]),
+    { 1: "算了", 2: "没事" }
+  );
+  assert.deepEqual(
+    parseBatchTranslationResponse('{"translations":[{"i":1,"t":"算了"},{"i":2,"t":"截断了', [1, 2]),
+    { 1: "算了" }
+  );
 });
 
 test("translateBatch sends request with mock fetch and returns translations + usage", async () => {
@@ -387,6 +405,10 @@ test("isPreviewPage, shouldStartTranslatingVideo, and isForeignLanguagePlacehold
   assert.equal(
     shouldStartTranslatingVideo({ width: 200, height: 120, paused: false, readyState: 4, currentTime: 5 }, "network"),
     false
+  );
+  assert.equal(
+    shouldStartTranslatingVideo({ width: 280, height: 500, paused: false, readyState: 4, currentTime: 1 }, "network"),
+    true
   );
   assert.equal(
     shouldStartTranslatingVideo({ width: 1280, height: 720, paused: true, readyState: 2, currentTime: 0 }, "network"),

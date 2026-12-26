@@ -692,7 +692,7 @@
     if (!videoState) return false;
     const width = Number(videoState.width || 0);
     const height = Number(videoState.height || 0);
-    if (width < 320 || height < 180) return false;
+    if (Math.max(width, height) < 260 || Math.min(width, height) < 160) return false;
     const readyOk = videoState.readyState == null || Number(videoState.readyState) >= 2;
     const playing = !videoState.paused && readyOk;
     const progressed = Number(videoState.currentTime || 0) > 0.5;

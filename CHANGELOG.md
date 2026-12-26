@@ -2,6 +2,15 @@
 
 All notable changes to KumoSub are documented in this file.
 
+## [1.4.2] - 2026-12-26
+
+### Fixed
+- **Fixed Missing Chinese Translations While Original Subtitles Stay Visible**:
+  - **No More Manifest Reload Wipes**: Computed a stable `trackKey` fallback (`language|rawTrackType|profile`) when Netflix `trackId` is empty, and added `isSameTimelineCues` so matching Netflix/YouTube manifest refreshes preserve all already-translated Chinese cues instead of calling `resetTimeline()`.
+  - **No More Single-Slot Deadlocks or Stalled Requests**: Added 20-second `AbortController` timeouts per attempt in `translateBatch`, 26-second `sendRuntimeWithTimeout` guarding MV3 service worker sleep, `timelineEpoch` stale-response isolation, seek preemption (`±15s`) so jumping forward never waits behind an old far-away batch, and per-cue retry limits (`cueAttempts >= 2`).
+  - **Resilient JSON Parsing & Truncated-JSON Salvage**: Extended `parseBatchTranslationResponse` to accept alternate wrappers (`items`/`results`/`data`/`subtitles`/`output`), nested `translations` maps, alternate ID/text fields (`id`/`index`, `text`/`zh`/`translation`/`target`), and regex salvage of complete entries from truncated responses.
+  - **Bound `fetch`, Non-Empty Cache Read Guard & Visible Error Toasts**: Passed bound `(u, init) => fetch(u, init)` in `service_worker.js`, ignored empty cached strings, surfaced throttled on-screen error toasts (including missing API key warning), and relaxed `shouldStartTranslatingVideo` dimensions for narrow portrait Shorts (`280×500`).
+
 ## [1.4.1] - 2026-12-26
 
 ### Fixed

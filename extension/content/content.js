@@ -136,6 +136,11 @@
     rafId: null,
     retryAfterTs: 0,
     lastError: "",
+    lastErrorToastTs: 0,
+    noKeyToastShown: false,
+    timelineEpoch: 0,
+    activeRequestRange: null,
+    cueAttempts: new Map(),
     lastUrl: location.href,
     usage: { promptTokens: 0, completionTokens: 0, costUsd: 0, cacheHits: 0 },
     liveAudioActive: false,
@@ -209,6 +214,46 @@
     });
   }
 
+  function sendRuntimeWithTimeout(msg, timeoutMs = 26000) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        resolve({ ok: false, error: "翻译服务响应超时，正在重试" });
+      }, timeoutMs);
+      sendRuntime(msg).then((resp) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(resp);
+      });
+    });
+  }
+
+  function showErrorToastThrottled(text) {
+    const now = Date.now();
+    if (now - state.lastErrorToastTs < 15000) return;
+    state.lastErrorToastTs = now;
+    showToast(text);
+  }
+
+  function isSameTimelineCues(cues) {
+    if (!Array.isArray(cues) || cues.length === 0) return false;
+    if (state.timeline.size !== cues.length) return false;
+    const existing = state.timeline.all();
+    const firstOld = existing[0];
+    const lastOld = existing[existing.length - 1];
+    const firstNew = cues[0];
+    const lastNew = cues[cues.length - 1];
+    if (!firstOld || !lastOld || !firstNew || !lastNew) return false;
+    return (
+      firstOld.text === firstNew.text &&
+      lastOld.text === lastNew.text &&
+      Math.abs(firstOld.start - firstNew.start) <= 0.2 &&
+      Math.abs(lastOld.start - lastNew.start) <= 0.2
+    );
+  }
   function getActiveStylePreset() {
     const key = state.settings.stylePreset;
     return (key && STYLE_PRESETS[key]) || STYLE_PRESETS.cinema;
@@ -331,6 +376,17 @@
       if (resp && resp.ok && resp.body) {
         const cues = Parsers.parseSubtitlePayload(resp.body, resp.url || json3Url);
         if (cues.length > 0) {
+          if (isSameTimelineCues(cues)) {
+            state.captureMode = "youtube_direct";
+            state.activeTrackId = trackKey;
+            state.activeTrackLang = selected.languageCode || "";
+            state.youtubeTrackIsAsr = Boolean(selected.isAsr);
+            updateNativeCaptionHiding();
+            kickScheduler();
+            renderOverlay();
+            ensureRafLoop();
+            return;
+          }
           resetTimeline("youtube_direct");
           state.activeTrackId = trackKey;
           state.activeTrackLang = selected.languageCode || "";
@@ -394,12 +450,14 @@
     );
     if (!selected) return;
 
-    const sameTrack = selected.trackId && selected.trackId === state.activeTrackId && state.timeline.size > 0;
-    const samePending = selected.trackId && selected.trackId === state.pendingTrackId;
+    const trackKey =
+      selected.trackId || `${selected.language}|${selected.rawTrackType}|${selected.profile}`;
+    const sameTrack = trackKey === state.activeTrackId && state.timeline.size > 0;
+    const samePending = trackKey === state.pendingTrackId;
     if (sameTrack || samePending) return;
 
     const reqSeq = ++state.netflixFetchSeq;
-    state.pendingTrackId = selected.trackId || selected.language;
+    state.pendingTrackId = trackKey;
     sendRuntime({ type: "FETCH_SUBTITLE_URL", urls: selected.urls }).then((resp) => {
       if (reqSeq !== state.netflixFetchSeq) return;
       state.pendingTrackId = "";
@@ -407,8 +465,19 @@
       const cues = Parsers.parseSubtitlePayload(resp.body, resp.url || "");
       if (!cues.length) return;
 
+      if (isSameTimelineCues(cues)) {
+        state.captureMode = "netflix_manifest";
+        state.activeTrackId = trackKey;
+        state.activeTrackLang = selected.language || "";
+        updateNativeCaptionHiding();
+        kickScheduler();
+        renderOverlay();
+        ensureRafLoop();
+        return;
+      }
+
       resetTimeline("netflix_manifest");
-      state.activeTrackId = selected.trackId || selected.language;
+      state.activeTrackId = trackKey;
       state.activeTrackLang = selected.language || "";
       state.timeline.addCues(cues);
       updateNativeCaptionHiding();
@@ -508,6 +577,11 @@
   }
 
   function resetTimeline(nextMode) {
+    state.timelineEpoch++;
+    state.activeRequests = 0;
+    state.activeRequestRange = null;
+    state.cueAttempts.clear();
+    state.lastSafeBottom = "";
     state.timeline.clear();
     state.translated.clear();
     state.inFlight.clear();
@@ -1006,11 +1080,17 @@
 
   // --- Bounded Look-Ahead Batch Pre-Translation Scheduler (3 min ahead) ---
   function kickScheduler() {
-    if (!canTranslate()) return;
     if (state.timeline.size === 0) return;
+    if (!state.settings.enabled) return;
+    if (!canTranslate()) {
+      if (!state.noKeyToastShown) {
+        state.noKeyToastShown = true;
+        showToast("请点击 KumoSub 图标填写 API Key 以开启中文翻译");
+      }
+      return;
+    }
     if (state.captureMode !== "import" && isPreview()) return;
     if (isYouTubeAdPlaying()) return;
-    if (state.activeRequests >= state.maxConcurrentRequests) return;
     if (Date.now() < state.retryAfterTs) return;
 
     const video = state.activeVideo;
@@ -1030,10 +1110,24 @@
     if (!canStart) return;
 
     const currentTime = video ? Number(video.currentTime || 0) : 0;
-    const nearUntranslated = state.timeline.all().some((c) => {
+    const allCues = state.timeline.all();
+    const nearUntranslated = allCues.some((c) => {
       if (c.end < currentTime - 1 || c.start > currentTime + 6) return false;
       return !state.translated.has(c.id) && !state.inFlight.has(c.id);
     });
+    const seekPreempt =
+      state.activeRequests === 1 &&
+      nearUntranslated &&
+      state.activeRequestRange &&
+      (currentTime < state.activeRequestRange.start - 15 ||
+        currentTime > state.activeRequestRange.end + 15);
+    if (
+      state.activeRequests >= 2 ||
+      (state.activeRequests >= state.maxConcurrentRequests && !seekPreempt)
+    ) {
+      return;
+    }
+
     const batchSize = nearUntranslated ? 5 : 14;
     const batch = state.timeline.pickNextBatch(
       currentTime,
@@ -1060,41 +1154,77 @@
       return;
     }
 
+    const reqEpoch = state.timelineEpoch;
+    const idSet = new Set(realItems.map((x) => x.id));
+    let minStart = Infinity;
+    let maxEnd = -Infinity;
+    for (const c of allCues) {
+      if (!idSet.has(c.id)) continue;
+      if (c.start < minStart) minStart = c.start;
+      if (c.end > maxEnd) maxEnd = c.end;
+    }
     for (const item of realItems) {
       state.inFlight.add(item.id);
     }
     state.activeRequests++;
+    if (Number.isFinite(minStart) && Number.isFinite(maxEnd)) {
+      state.activeRequestRange = { start: minStart, end: maxEnd };
+    }
 
-    sendRuntime({
-      type: "TRANSLATE_BATCH",
-      items: realItems,
-      context: batch.context,
-      after: batch.after || [],
-      mediaTitle: detectMediaTitle(),
-      mediaKey: getCurrentMediaKey(),
-    })
+    sendRuntimeWithTimeout(
+      {
+        type: "TRANSLATE_BATCH",
+        items: realItems,
+        context: batch.context,
+        after: batch.after || [],
+        mediaTitle: detectMediaTitle(),
+        mediaKey: getCurrentMediaKey(),
+      },
+      26000
+    )
       .then((resp) => {
+        if (reqEpoch !== state.timelineEpoch) return;
         if (resp && resp.ok && resp.translations) {
-          state.lastError = "";
-          state.retryAfterTs = 0;
           accumulateUsage(resp);
+          let matched = 0;
           for (const item of realItems) {
             const key = String(item.id);
             if (Object.prototype.hasOwnProperty.call(resp.translations, key)) {
               state.translated.set(item.id, resp.translations[key]);
+              state.cueAttempts.delete(item.id);
+              matched++;
+            } else {
+              const tries = (state.cueAttempts.get(item.id) || 0) + 1;
+              state.cueAttempts.set(item.id, tries);
+              if (tries >= 2) {
+                state.translated.set(item.id, "");
+              }
             }
           }
-          renderOverlay();
-        } else if (resp && resp.error) {
-          state.lastError = resp.error;
-          state.retryAfterTs = Date.now() + 6000;
+          if (matched === 0 && realItems.length > 0) {
+            state.lastError = "模型未返回有效中文译文，正在重试";
+            state.retryAfterTs = Date.now() + 4000;
+            showErrorToastThrottled(state.lastError);
+          } else {
+            state.lastError = "";
+            state.retryAfterTs = 0;
+            renderOverlay();
+          }
+        } else {
+          state.lastError = (resp && resp.error) || "翻译服务无响应，正在重试";
+          state.retryAfterTs = Date.now() + 5000;
+          showErrorToastThrottled(state.lastError);
         }
       })
       .finally(() => {
+        if (reqEpoch !== state.timelineEpoch) return;
         for (const item of realItems) {
           state.inFlight.delete(item.id);
         }
         state.activeRequests = Math.max(0, state.activeRequests - 1);
+        if (state.activeRequests === 0) {
+          state.activeRequestRange = null;
+        }
         if (
           state.activeRequests < state.maxConcurrentRequests &&
           !state.lastError &&
@@ -1654,6 +1784,7 @@
 
       state.retryAfterTs = 0;
       state.lastError = "";
+      state.noKeyToastShown = false;
 
       if (
         state.settings.dramaContext !== prevContext ||
