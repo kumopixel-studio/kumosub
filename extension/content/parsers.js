@@ -1,0 +1,390 @@
+/* KumoSub subtitle parsers (WebVTT, SRT, TTML/Netflix XML, YouTube json3, Bilibili BCC)
+ * and segmented HLS TimelineStore. Dual-compatible with Chrome MV3 and Node tests.
+ */
+(function (root) {
+  "use strict";
+
+  function decodeHtmlEntities(str) {
+    if (!str) return "";
+    return String(str)
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&nbsp;/g, " ")
+      .replace(/&#x([0-9a-fA-F]+);/g, function (_, hex) {
+        return String.fromCodePoint(parseInt(hex, 16));
+      })
+      .replace(/&#(\d+);/g, function (_, dec) {
+        return String.fromCodePoint(parseInt(dec, 10));
+      });
+  }
+
+  function stripRubyAndTags(text) {
+    if (!text) return "";
+    let s = String(text);
+    // Normalize line breaks first.
+    s = s.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    s = s.replace(/<br\s*\/?>/gi, "\n");
+    // Remove Japanese furigana (<rt>, <rp>, and TTML tts:ruby="text" spans) before stripping tags.
+    s = s.replace(/<rp\b[^>]*>[\s\S]*?<\/rp>/gi, "");
+    s = s.replace(/<rt\b[^>]*>[\s\S]*?<\/rt>/gi, "");
+    s = s.replace(/<span\b[^>]*\b(?:tts:ruby|ruby)\s*=\s*["']text["'][^>]*>[\s\S]*?<\/span>/gi, "");
+    // Drop remaining inline tags (WebVTT voice/class/position tags, HTML/XML tags).
+    s = s.replace(/<[^>]+>/g, "");
+    // Clean HTML entities and invisible bidi/control marks.
+    s = decodeHtmlEntities(s);
+    s = s.replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, "");
+    // Normalize whitespace per line while preserving multi-speaker line breaks.
+    const lines = s
+      .split("\n")
+      .map(function (line) {
+        return line.replace(/[ \t\u00A0]+/g, " ").trim();
+      })
+      .filter(Boolean);
+    return lines.join("\n").trim();
+  }
+
+  function parseTimestamp(raw, tickRate, frameRate) {
+    if (raw == null) return NaN;
+    const s = String(raw).trim();
+    if (!s) return NaN;
+    const tr = tickRate && tickRate > 0 ? tickRate : 10000000;
+    const fr = frameRate && frameRate > 0 ? frameRate : 30;
+
+    // TTML tick format: 123450000t
+    if (/^\d+(?:\.\d+)?t$/i.test(s)) {
+      return parseFloat(s.slice(0, -1)) / tr;
+    }
+    // Offset seconds / milliseconds / minutes / hours: 12.34s, 500ms, 1.5m
+    const unitMatch = s.match(/^(\d+(?:\.\d+)?)(ms|s|m|h)$/i);
+    if (unitMatch) {
+      const val = parseFloat(unitMatch[1]);
+      const unit = unitMatch[2].toLowerCase();
+      if (unit === "ms") return val / 1000;
+      if (unit === "s") return val;
+      if (unit === "m") return val * 60;
+      if (unit === "h") return val * 3600;
+    }
+    // Standard HH:MM:SS.mmm / HH:MM:SS,mmm / MM:SS.mmm / HH:MM:SS:ff
+    const colonParts = s.split(":");
+    if (colonParts.length === 4) {
+      const hh = parseFloat(colonParts[0]);
+      const mm = parseFloat(colonParts[1]);
+      const ss = parseFloat(colonParts[2]);
+      const ff = parseFloat(colonParts[3]);
+      if ([hh, mm, ss, ff].some(Number.isNaN)) return NaN;
+      return hh * 3600 + mm * 60 + ss + ff / fr;
+    }
+    if (colonParts.length === 3) {
+      const hh = parseFloat(colonParts[0]);
+      const mm = parseFloat(colonParts[1]);
+      const ss = parseFloat(colonParts[2].replace(",", "."));
+      if ([hh, mm, ss].some(Number.isNaN)) return NaN;
+      return hh * 3600 + mm * 60 + ss;
+    }
+    if (colonParts.length === 2) {
+      const mm = parseFloat(colonParts[0]);
+      const ss = parseFloat(colonParts[1].replace(",", "."));
+      if ([mm, ss].some(Number.isNaN)) return NaN;
+      return mm * 60 + ss;
+    }
+    const numeric = parseFloat(s.replace(",", "."));
+    return Number.isNaN(numeric) ? NaN : numeric;
+  }
+
+  function parseBlockSubtitles(text, isVtt) {
+    const cleaned = String(text || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    const blocks = cleaned.split(/\n{2,}/);
+    const cues = [];
+    for (let i = 0; i < blocks.length; i++) {
+      const lines = blocks[i].split("\n");
+      let timeLineIdx = -1;
+      for (let j = 0; j < lines.length; j++) {
+        if (lines[j].includes("-->")) {
+          timeLineIdx = j;
+          break;
+        }
+      }
+      if (timeLineIdx === -1) continue;
+      const head = timeLineIdx > 0 ? lines[0].trim() : "";
+      if (isVtt && (head.startsWith("NOTE") || head.startsWith("STYLE") || head.startsWith("REGION"))) {
+        continue;
+      }
+      const timeLine = lines[timeLineIdx].trim();
+      const arrowMatch = timeLine.match(/^(\S+)\s+-->\s+(\S+)/);
+      if (!arrowMatch) continue;
+      const start = parseTimestamp(arrowMatch[1]);
+      const end = parseTimestamp(arrowMatch[2]);
+      if (Number.isNaN(start) || Number.isNaN(end) || end <= start) continue;
+      const body = stripRubyAndTags(lines.slice(timeLineIdx + 1).join("\n"));
+      if (!body) continue;
+      cues.push({ start, end, text: body });
+    }
+    return cues;
+  }
+
+  function parseVTT(text) {
+    return parseBlockSubtitles(text, true);
+  }
+
+  function parseSRT(text) {
+    return parseBlockSubtitles(text, false);
+  }
+
+  function extractXmlAttr(attrs, name) {
+    const re = new RegExp("(?:^|\\s)" + name + "\\s*=\\s*[\"']([^\"']*)[\"']", "i");
+    const m = attrs.match(re);
+    return m ? m[1] : null;
+  }
+
+  function parseTTML(xmlText) {
+    const raw = String(xmlText || "");
+    const tickRateMatch = raw.match(/\bttp:tickRate\s*=\s*["'](\d+(?:\.\d+)?)["']/i);
+    const frameRateMatch = raw.match(/\bttp:frameRate\s*=\s*["'](\d+(?:\.\d+)?)["']/i);
+    const tickRate = tickRateMatch ? parseFloat(tickRateMatch[1]) : 10000000;
+    const frameRate = frameRateMatch ? parseFloat(frameRateMatch[1]) : 30;
+
+    const cues = [];
+    const pRegex = /<(?:\w+:)?p\b([^>]*)>([\s\S]*?)<\/(?:\w+:)?p>/gi;
+    let match;
+    while ((match = pRegex.exec(raw)) !== null) {
+      const attrs = match[1];
+      const inner = match[2];
+      const beginStr = extractXmlAttr(attrs, "begin");
+      if (!beginStr) continue;
+      const endStr = extractXmlAttr(attrs, "end");
+      const durStr = extractXmlAttr(attrs, "dur");
+      const start = parseTimestamp(beginStr, tickRate, frameRate);
+      let end = endStr ? parseTimestamp(endStr, tickRate, frameRate) : NaN;
+      if (Number.isNaN(end) && durStr) {
+        const dur = parseTimestamp(durStr, tickRate, frameRate);
+        if (!Number.isNaN(dur)) end = start + dur;
+      }
+      if (Number.isNaN(start) || Number.isNaN(end) || end <= start) continue;
+      const text = stripRubyAndTags(inner);
+      if (!text) continue;
+      cues.push({ start, end, text });
+    }
+    return cues;
+  }
+
+  function parseYouTubeJson3(jsonText) {
+    let data;
+    try {
+      data = typeof jsonText === "string" ? JSON.parse(jsonText) : jsonText;
+    } catch (_) {
+      return [];
+    }
+    if (!data || !Array.isArray(data.events)) return [];
+    const cues = [];
+    for (let i = 0; i < data.events.length; i++) {
+      const ev = data.events[i];
+      if (!ev || !Array.isArray(ev.segs)) continue;
+      const textRaw = ev.segs.map(function (seg) {
+        return seg && seg.utf8 ? seg.utf8 : "";
+      }).join("");
+      const text = stripRubyAndTags(textRaw);
+      if (!text) continue;
+      const startMs = Number(ev.tStartMs);
+      if (Number.isNaN(startMs)) continue;
+      let durMs = Number(ev.dDurationMs);
+      if (Number.isNaN(durMs) || durMs <= 0) {
+        // Fallback to next event start or 3s.
+        const nextEv = data.events[i + 1];
+        if (nextEv && !Number.isNaN(Number(nextEv.tStartMs)) && Number(nextEv.tStartMs) > startMs) {
+          durMs = Math.min(6000, Number(nextEv.tStartMs) - startMs);
+        } else {
+          durMs = 3000;
+        }
+      }
+      cues.push({
+        start: startMs / 1000,
+        end: (startMs + durMs) / 1000,
+        text,
+      });
+    }
+    return cues;
+  }
+
+  function parseBilibiliJson(jsonText) {
+    let data;
+    try {
+      data = typeof jsonText === "string" ? JSON.parse(jsonText) : jsonText;
+    } catch (_) {
+      return [];
+    }
+    if (!data || !Array.isArray(data.body)) return [];
+    const cues = [];
+    for (let i = 0; i < data.body.length; i++) {
+      const item = data.body[i];
+      if (!item || item.content == null) continue;
+      const start = Number(item.from);
+      const end = Number(item.to);
+      if (Number.isNaN(start) || Number.isNaN(end) || end <= start) continue;
+      const text = stripRubyAndTags(String(item.content));
+      if (!text) continue;
+      cues.push({ start, end, text });
+    }
+    return cues;
+  }
+
+  function parseSubtitlePayload(text, urlHint) {
+    const raw = String(text || "").replace(/^\uFEFF/, "").trim();
+    if (!raw) return [];
+    const hint = String(urlHint || "").toLowerCase();
+
+    if (raw.startsWith("WEBVTT") || /\.vtt(?:[?#]|$)/i.test(hint)) {
+      const vttCues = parseVTT(raw);
+      if (vttCues.length) return vttCues;
+    }
+
+    if (raw.startsWith("{")) {
+      if (raw.includes('"events"') || hint.includes("timedtext")) {
+        const yt = parseYouTubeJson3(raw);
+        if (yt.length) return yt;
+      }
+      if (raw.includes('"body"') || hint.includes("bfs/subtitle")) {
+        const bili = parseBilibiliJson(raw);
+        if (bili.length) return bili;
+      }
+      return [];
+    }
+
+    if (
+      raw.includes("<tt") ||
+      (raw.startsWith("<?xml") && raw.includes("<p")) ||
+      /\.(?:ttml|dfxp|xml)(?:[?#]|$)/i.test(hint)
+    ) {
+      const ttml = parseTTML(raw);
+      if (ttml.length) return ttml;
+    }
+
+    if (raw.includes("-->")) {
+      return raw.includes(",") ? parseSRT(raw) : parseVTT(raw);
+    }
+
+    return [];
+  }
+
+  class TimelineStore {
+    constructor() {
+      this._cues = [];
+      this._seenKeys = new Set();
+      this._nextId = 1;
+    }
+
+    get size() {
+      return this._cues.length;
+    }
+
+    all() {
+      return this._cues.slice();
+    }
+
+    clear() {
+      this._cues = [];
+      this._seenKeys.clear();
+      this._nextId = 1;
+    }
+
+    addCues(newCues) {
+      if (!Array.isArray(newCues) || newCues.length === 0) return 0;
+      let added = 0;
+      for (let i = 0; i < newCues.length; i++) {
+        const c = newCues[i];
+        if (!c || typeof c.text !== "string") continue;
+        const text = c.text.trim();
+        const start = Number(c.start);
+        const end = Number(c.end);
+        if (!text || Number.isNaN(start) || Number.isNaN(end) || end <= start) continue;
+        const key = Math.round(start * 10) + "|" + text;
+        if (this._seenKeys.has(key)) continue;
+        this._seenKeys.add(key);
+        this._cues.push({
+          id: this._nextId++,
+          start,
+          end,
+          text,
+        });
+        added++;
+      }
+      if (added > 0) {
+        this._cues.sort(function (a, b) {
+          if (a.start !== b.start) return a.start - b.start;
+          return a.end - b.end;
+        });
+      }
+      return added;
+    }
+
+    getActiveCues(timeSec) {
+      if (this._cues.length === 0 || Number.isNaN(timeSec)) return [];
+      const active = [];
+      for (let i = 0; i < this._cues.length; i++) {
+        const c = this._cues[i];
+        if (c.start > timeSec) break;
+        if (c.end > timeSec) {
+          active.push(c);
+        }
+      }
+      return active;
+    }
+
+    pickNextBatch(timeSec, translatedMap, inFlightSet, batchSize, contextSize) {
+      const limit = batchSize > 0 ? batchSize : 20;
+      const ctxLimit = contextSize >= 0 ? contextSize : 6;
+      const now = Number.isNaN(timeSec) ? 0 : timeSec;
+      const startWindow = Math.max(0, now - 2.0);
+
+      let firstIdx = -1;
+      for (let i = 0; i < this._cues.length; i++) {
+        const c = this._cues[i];
+        if (c.end < startWindow) continue;
+        if (translatedMap.has(c.id) || inFlightSet.has(c.id)) continue;
+        firstIdx = i;
+        break;
+      }
+
+      if (firstIdx === -1) return null;
+
+      const items = [];
+      for (let i = firstIdx; i < this._cues.length && items.length < limit; i++) {
+        const c = this._cues[i];
+        if (translatedMap.has(c.id) || inFlightSet.has(c.id)) continue;
+        items.push({ id: c.id, text: c.text });
+      }
+      if (items.length === 0) return null;
+
+      const context = [];
+      const ctxStart = Math.max(0, firstIdx - ctxLimit);
+      for (let i = ctxStart; i < firstIdx; i++) {
+        const c = this._cues[i];
+        context.push({
+          s: c.text,
+          t: translatedMap.has(c.id) ? translatedMap.get(c.id) : "",
+        });
+      }
+
+      return { items, context };
+    }
+  }
+
+  const api = {
+    stripRubyAndTags,
+    parseTimestamp,
+    parseVTT,
+    parseSRT,
+    parseTTML,
+    parseYouTubeJson3,
+    parseBilibiliJson,
+    parseSubtitlePayload,
+    TimelineStore,
+  };
+
+  root.KumoSubParsers = api;
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
+})(typeof globalThis !== "undefined" ? globalThis : this);

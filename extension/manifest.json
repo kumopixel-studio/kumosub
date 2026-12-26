@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "KumoSub — 追剧双语字幕",
+  "version": "0.1.0",
+  "description": "预读网页日剧/外语字幕轨道并用 OpenAI 提前批量精译成地道中文口语，0 延迟同步画面与多说话人。",
+  "permissions": ["storage"],
+  "host_permissions": ["<all_urls>"],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "KumoSub 追剧双语字幕",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background/service_worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/page_hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/parsers.js", "content/content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}
